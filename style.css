@@ -24,3 +24,7 @@ details{margin-top:10px}details label{margin-top:10px}footer{text-align:center;c
 @media(max-width:560px){.amounts{grid-template-columns:1fr}.grid3{grid-template-columns:1fr}.bigline strong{font-size:36px}.coins{grid-template-columns:repeat(4,1fr)}}
 
 details input[type=checkbox]{width:auto;transform:scale(1.5);margin-right:8px}
+.coin small{display:block;font-size:12px;font-weight:800}
+.coin.selected{outline:4px solid #0b7a4b;outline-offset:2px}
+#calibCard .verdict{font-size:19px}
+.cameraCard>label{margin-bottom:10px}

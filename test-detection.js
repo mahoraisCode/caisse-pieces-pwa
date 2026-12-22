@@ -13,9 +13,10 @@ function scene(w,h,bg,coins,noise){
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
       const d=Math.hypot(x-c.x,y-c.y);if(d>c.r)continue;const i=(y*w+x)*4;
       const shade=.82+.3*(1-d/c.r),refl=d<c.r*.32?55:0; // reflet central
-      data[i]=Math.min(255,c.col[0]*shade+refl);
-      data[i+1]=Math.min(255,c.col[1]*shade+refl);
-      data[i+2]=Math.min(255,c.col[2]*shade+refl);}
+      const col=(c.inner&&d<c.r*.58)?c.inner:c.col; // bimétallique 1€/2€
+      data[i]=Math.min(255,col[0]*shade+refl);
+      data[i+1]=Math.min(255,col[1]*shade+refl);
+      data[i+2]=Math.min(255,col[2]*shade+refl);}
   }
   return data;
 }
@@ -39,6 +40,39 @@ for(const [name,bg,coins,expCount,expSum,noise] of cases){
   if(!ok)fail++;
   console.log(`${ok?'OK  ':'FAIL'} ${name}: ${found.length} pièce(s), somme ${sum}c, méthode ${debug.method}, valeurs [${found.map(c=>c.v)}]`);
   if(!ok)console.log('  debug',JSON.stringify(debug.trials));
+}
+/* Calibration guidée simulée : chaque pièce seule (comme Mou à la caisse),
+   puis scène mixte lumière légèrement différente. 10/20/50c même doré :
+   seul le diamètre sépare. 1€ centre doré/anneau argenté, 2€ inverse. */
+const W=480,H=380,BG=[215,208,195];
+const coinSpec={200:{r:35,col:gold,inner:silver},100:{r:32,col:silver,inner:gold},
+ 50:{r:33,col:gold},20:{r:31,col:gold},10:{r:27,col:gold},
+ 5:{r:29,col:copper},2:{r:26,col:copper},1:{r:22,col:copper}};
+const calibration={};
+for(const [v,spec] of Object.entries(coinSpec)){
+  const data=scene(W,H,BG,[{x:240,y:190,...spec}],10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm});
+  if(found.length!==1||!found[0].fingerprint){fail++;console.log(`FAIL calibration ${v}c: ${found.length} pièce(s)`);continue;}
+  calibration[v]={samples:[found[0].fingerprint]};
+}
+console.log(`calibration simulée: ${Object.keys(calibration).length}/8 empreintes`);
+const mixed=[{v:200,x:90,y:90},{v:100,x:240,y:90},{v:50,x:390,y:90},
+ {v:20,x:90,y:240},{v:10,x:200,y:240},{v:5,x:310,y:240},{v:2,x:410,y:240}];
+{
+  const data=scene(W,H,[205,198,188],mixed.map(m=>({x:m.x,y:m.y,...coinSpec[m.v]})),14);
+  const {coins:found,debug}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm,calibration});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a),exp=mixed.map(m=>m.v).sort((a,b)=>b-a);
+  const ok=JSON.stringify(got)===JSON.stringify(exp);
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} scène mixte calibrée 7 pièces: [${got}] attendu [${exp}] échelle ${debug.scaleUsed} confiances [${found.map(c=>Math.round(c.confidence*100))}]`);
+}
+{
+  // 4x50c calibrées = 2,00 € (exemple Mou)
+  const data=scene(W,H,BG,[[110,110],[250,110],[110,260],[250,260]].map(([x,y])=>({x,y,...coinSpec[50]})),10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm,calibration});
+  const sum=found.reduce((s,c)=>s+c.v,0),ok=found.length===4&&sum===200;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} calibré 4x50c: ${found.length} pièce(s), somme ${sum}c`);
 }
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

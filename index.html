@@ -33,13 +33,18 @@
     <canvas id="overlay"></canvas>
     <div id="camPlaceholder">Pose les pièces séparées, à plat, sur un fond uni clair ou sombre.<br>Remplis le cadre, évite reflets et pièces qui se touchent.</div>
   </div>
+  <label>Appareil photo (Android : choisis l'objectif principal arrière, pas le grand-angle)
+    <select id="cameraSelect"><option value="">Arrière par défaut</option></select>
+  </label>
   <div class="row wrap">
     <button id="startCam" class="primary">📷 Ouvrir la caméra</button>
+    <button id="flipCam" type="button">🔄 Avant / arrière</button>
     <button id="scanBtn" disabled>🔎 Compter les pièces</button>
     <button id="torchBtn" disabled>🔦 Torche</button>
     <label class="fileBtn">Photo<input id="photoInput" type="file" accept="image/*" capture="environment" hidden></label>
   </div>
-  <p class="hint">Prototype vision locale : détection de cercles + couleur/taille. <b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
+  <p id="camInfo" class="hint"></p>
+  <p class="hint">Vision locale + calibration de tes pièces (ci-dessous). <b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
   <details>
     <summary>Réglages détection</summary>
     <label>Sensibilité <input id="sensitivity" type="range" min="20" max="90" value="55"></label>
@@ -49,9 +54,24 @@
     </label>
     <label><input id="autoScan" type="checkbox"> Compter en continu (toutes les ~1 s)</label>
     <label><input id="showMask" type="checkbox"> Voir le masque de détection (debug rouge)</label>
-    <button id="calibBtn" type="button">🎯 Calibrer avec une pièce de 50 c posée seule</button>
     <p id="debugInfo" class="hint">Diagnostic détection : en attente d’un comptage.</p>
   </details>
+</section>
+
+<section class="card" id="calibCard">
+  <div class="row between"><h2>🎯 Calibration de tes pièces</h2><span id="calibProgress" class="badge">0/8</span></div>
+  <p class="hint">Le plus pertinent, pas l'OCR (chiffres en relief, reflets, orientation aléatoire).
+  Pose <b>une seule pièce</b> au centre, même fond et même distance qu'à la caisse, touche sa valeur, puis « Capturer ».
+  L'app mémorise son empreinte couleur/taille sur <b>ton</b> téléphone. 2 ou 3 captures par pièce (pile/face) = mieux.
+  Sans calibration, l'app devine par famille de couleur + taille.</p>
+  <div id="calibCoins" class="coins"></div>
+  <p id="calibInstruction" class="verdict wait">Choisis une pièce ci-dessus, pose-la seule devant la caméra.</p>
+  <div class="row wrap">
+    <button id="calibCapture" class="primary" disabled>📸 Capturer cette pièce</button>
+    <button id="calibNext" type="button">Pièce suivante →</button>
+    <button id="calibReset" type="button">Effacer la calibration</button>
+  </div>
+  <p id="calibStatus" class="hint"></p>
 </section>
 
 <section class="card result">

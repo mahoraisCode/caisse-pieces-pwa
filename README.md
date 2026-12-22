@@ -70,3 +70,24 @@ Workflow `.github/workflows/pages.yml` prêt. GitHub Pages gratuit exige un repo
 **public** (privé = plan Pro/Team/Enterprise) : passage en public uniquement
 avec accord explicite de Mou, puis Settings → Pages → Source : GitHub Actions.
 URL attendue : https://mahoraiscode.github.io/caisse-pieces-pwa/
+
+## v3 — calibration guidée + choix caméra (retour Mou, 22 déc. 2026)
+
+Pages marche mais reconnaissance pièces insuffisante. Choix : **calibration
+guidée**, pas OCR (chiffres en relief même couleur, orientation aléatoire,
+reflets, faces nationales variées => OCR navigateur lourd et faux).
+
+- Sélecteur d'appareil photo Android (`enumerateDevices`, libellés après
+  autorisation), bascule avant/arrière, choix mémorisé (`localStorage`),
+  torche selon objectif, résolution/libellé affichés. Éviter le grand-angle.
+- Assistant calibration : poser chaque pièce seule, toucher sa valeur,
+  Capturer. Empreinte mémorisée localement : chromaticité globale/centre/
+  anneau (sépare 1 €/2 € bimétalliques), contraste centre-anneau, luminosité
+  relative au fond, texture, diamètre. Jusqu'à 6 captures par pièce (pile/face).
+- Reconnaissance par plus proche empreinte + taille (échelle estimée depuis
+  la scène), confiance % affichée, ⚠️ si <50 %, correction au toucher.
+  Sans calibration : fallback famille couleur + taille.
+- Honnête : 10/20/50 c même alliage doré, seul le diamètre sépare
+  (19,75/22,25/24,25 mm) => même fond, même distance, même objectif
+  qu'à la calibration. Tests synthétiques calibration 8/8 + scène mixte
+  7 pièces exacte + 4×50 c = 2,00 € : `node test-detection.js`.
