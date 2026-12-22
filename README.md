@@ -1,0 +1,72 @@
+# Caisse Pièces — prototype PWA
+
+Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
+
+## Lancer
+
+La caméra exige **HTTPS ou localhost**.
+
+```bash
+cd caisse-pieces-pwa
+python3 -m http.server 8766
+# ouvrir http://localhost:8766 sur l'ordinateur
+```
+
+Sur téléphone : héberger le dossier en HTTPS (hébergement statique), ouvrir l'URL, autoriser la caméra, puis « Ajouter à l'écran d'accueil » pour installer la PWA. Hors ligne ensuite grâce au service worker.
+
+## Ce qui marche dans ce prototype
+
+- Saisie article + billet client, calcul du rendu, suggestion de pièces (glouton).
+- Caméra arrière, torche si l'appareil la propose, ou photo.
+- Détection locale des pièces : segmentation sur fond sombre + composantes connexes, valeur estimée par **couleur** (cuivre 1/2/5 c, doré 10/20/50 c, bimétallique 1/2 €) et **diamètre** réel des pièces euros.
+- Cercles dessinés sur l'image, **toucher un cercle ou une étiquette corrige sa valeur**.
+- Gros chiffres : posé / manque-trop / nombre de pièces, verdict exact-manque-trop, vibration, voix française.
+- Ajout manuel rapide en touchant les pièces, client suivant.
+- Collecte d'exemples : photo + JSON étiqueté pour entraîner le vrai modèle.
+- 100 % local, aucune image envoyée.
+
+Testé : syntaxe JS, serveur HTTP 200, image synthétique 4 pièces dorées de 67 px → 4 composantes, 24,4 mm estimés → 50 c chacune → 2,00 €. **Pas testé sur vraies pièces ni vraie caméra de téléphone.**
+
+## Limites honnêtes
+
+- Ce n'est **pas** un modèle entraîné pièces euros. Xenova/Transformers.js générique (YOLOS-tiny ~30 Mo, DETR ~160 Mo) connaît les classes COCO (personne, voiture…), **pas les pièces euros**. Le brancher tel quel ne compterait pas l'argent.
+- La vision classique exige : tapis sombre uni, pièces séparées à plat, bonne lumière, distance régulière (~25 cm, réglable), pas de reflets. Pièces qui se touchent, fond clair, ombres = erreurs.
+- 10/20/50 c se ressemblent : seuls 2-4 mm de diamètre les séparent. Même chose 1 € / 2 €. Sans calibration distance, confusion possible → correction au toucher prévue.
+- Ne jamais donner l'argent sur la seule foi du prototype : vérifier le verdict et les étiquettes.
+
+## Pour une vraie précision caisse
+
+1. Collecter avec le bouton intégré **300 à 800 photos** de la caisse réelle : toutes dénominations, faces pile/face, lumières, fonds, pièces seules et en groupes étiquetés. Datasets publics de départ : Euro Coins 8 classes (Ultralytics/Kaggle, 147 images), LibreYOLO coins (générique, pas euros).
+2. Entraîner un petit détecteur **YOLO11n / YOLOv8n** 8 classes (Colab gratuit suffit), exporter **ONNX quantifié** (~3-6 Mo).
+3. Remplacer `detectCoins()` dans `app.js` par l'inférence navigateur : Transformers.js si le modèle est converti au format compatible, sinon `onnxruntime-web` (WebGPU/WASM), dans un Web Worker.
+4. Valider sur photos jamais vues : viser >98 % par pièce et 0 erreur de somme sur 100 rendus réels avant usage confiant.
+5. Garder correction au toucher et verdict manque/trop : à la caisse, l'humain valide.
+
+Licences à vérifier avant usage commercial : dataset choisi, poids YOLO (Ultralytics AGPL ou licence commerciale), modèle final.
+
+## v2 — correction détection (retour test Mou, 22 déc. 2026)
+
+La v1 ne détectait pas les vraies pièces : seuil absolu de luminosité pensé pour
+tapis sombre. Sur comptoir clair/bois, le fond entier passait le seuil, devenait
+une seule composante rejetée, résultat 0 pièce.
+
+v2 (`detection.js`, partagé navigateur + Node) :
+- soustraction du fond estimé sur les bords de l'image (fond clair OU sombre) ;
+- candidats Otsu clair-sur-foncé / foncé-sur-clair, choix du plus « rond » ;
+- fermeture morphologique + remplissage des trous (reflets) ;
+- taille min abaissée, capture 800 px, `object-fit: contain` (cercles alignés) ;
+- debug : masque rouge affichable, méthode/fond/essais dans Réglages ;
+- comptage en continu optionnel, calibration échelle avec une pièce de 50 c ;
+- photo analysée affichée sous les cercles.
+Tests synthétiques variés : `node test-detection.js` (tapis sombre, comptoir
+clair, bois, blanc petites pièces, bruit fort, aucune pièce) — tous verts.
+Reste non prouvé sur vraies pièces : retester en caisse, fond uni, pièces
+séparées, cadre rempli ; correction au toucher toujours prévue.
+
+## GitHub Pages
+
+Repo séparé `caisse-pieces-pwa` (ne jamais mélanger avec toonCraft_fork, privé).
+Workflow `.github/workflows/pages.yml` prêt. GitHub Pages gratuit exige un repo
+**public** (privé = plan Pro/Team/Enterprise) : passage en public uniquement
+avec accord explicite de Mou, puis Settings → Pages → Source : GitHub Actions.
+URL attendue : https://mahoraiscode.github.io/caisse-pieces-pwa/

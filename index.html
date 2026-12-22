@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<title>Caisse Pièces — compter le rendu</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div><h1>🪙 Caisse Pièces</h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
+  <button id="installBtn" class="ghost" hidden>Installer</button>
+</header>
+
+<main>
+<section class="card amounts">
+  <label>Article / à payer (€)<input id="due" inputmode="decimal" type="number" step="0.01" min="0" value="3.00"></label>
+  <label>Client donne (€)<input id="paid" inputmode="decimal" type="number" step="0.01" min="0" value="5.00"></label>
+  <div class="quick">
+    <button data-paid="5">Billet 5 €</button><button data-paid="10">10 €</button><button data-paid="20">20 €</button><button data-paid="50">50 €</button>
+  </div>
+  <div class="bigline"><span>À rendre</span><strong id="changeDue">2,00 €</strong></div>
+  <p id="suggestion" class="hint"></p>
+</section>
+
+<section class="card cameraCard">
+  <div class="row between"><h2>Caméra</h2><span id="camStatus" class="badge">arrêtée</span></div>
+  <div class="stage">
+    <video id="video" playsinline muted></video><img id="photoView" alt="Photo analysée" style="display:none">
+    <canvas id="overlay"></canvas>
+    <div id="camPlaceholder">Pose les pièces séparées, à plat, sur un fond uni clair ou sombre.<br>Remplis le cadre, évite reflets et pièces qui se touchent.</div>
+  </div>
+  <div class="row wrap">
+    <button id="startCam" class="primary">📷 Ouvrir la caméra</button>
+    <button id="scanBtn" disabled>🔎 Compter les pièces</button>
+    <button id="torchBtn" disabled>🔦 Torche</button>
+    <label class="fileBtn">Photo<input id="photoInput" type="file" accept="image/*" capture="environment" hidden></label>
+  </div>
+  <p class="hint">Prototype vision locale : détection de cercles + couleur/taille. <b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
+  <details>
+    <summary>Réglages détection</summary>
+    <label>Sensibilité <input id="sensitivity" type="range" min="20" max="90" value="55"></label>
+    <label>Taille min. pièce <input id="minSize" type="range" min="10" max="90" value="18"></label>
+    <label>Distance caméra
+      <select id="distance"><option value="0.8">Proche</option><option value="1" selected>Normale ~25 cm</option><option value="1.25">Loin</option></select>
+    </label>
+    <label><input id="autoScan" type="checkbox"> Compter en continu (toutes les ~1 s)</label>
+    <label><input id="showMask" type="checkbox"> Voir le masque de détection (debug rouge)</label>
+    <button id="calibBtn" type="button">🎯 Calibrer avec une pièce de 50 c posée seule</button>
+    <p id="debugInfo" class="hint">Diagnostic détection : en attente d’un comptage.</p>
+  </details>
+</section>
+
+<section class="card result">
+  <div class="grid3">
+    <div><span>Posé devant caméra</span><strong id="posedSum">0,00 €</strong></div>
+    <div><span>Manque / trop</span><strong id="diff">-2,00 €</strong></div>
+    <div><span>Pièces</span><strong id="coinCount">0</strong></div>
+  </div>
+  <div id="verdict" class="verdict wait">Pose les pièces puis compte.</div>
+  <div id="detectedList" class="chips"></div>
+  <div class="row wrap">
+    <button id="speakBtn">🔊 Dire la somme</button>
+    <button id="clearBtn">Effacer</button>
+    <button id="nextBtn" class="primary">Client suivant →</button>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Ajout manuel rapide</h2>
+  <p class="hint">Si la caméra hésite, touche les pièces que tu poses. Appui long = retirer une.</p>
+  <div id="manualCoins" class="coins"></div>
+</section>
+
+<section class="card">
+  <h2>Collecter des exemples pour entraîner le vrai modèle</h2>
+  <p class="hint">Après correction des valeurs, télécharge photo + étiquettes JSON. 300 à 800 photos de ta caisse réelle vaudront mieux qu'un modèle générique.</p>
+  <button id="datasetBtn">⬇ Télécharger cet exemple</button>
+</section>
+</main>
+<footer>100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
+<script src="detection.js"></script><script src="app.js"></script>
+</body>
+</html>
