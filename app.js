@@ -1,8 +1,9 @@
 const $=id=>document.getElementById(id);
-const APP_VERSION='v8';
+const APP_VERSION='v9';
 let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
+let partialCoins=[]; // pièces coupées au bord : signalées, NON comptées (v9)
 let stream=null,lastFrame=null,deferredInstall=null,lastMask=null,lastDebug=null,autoTimer=null;
 let facing='environment',calibTarget=null;
 const CALIB_KEY='caisseCalibrationV1',CAM_KEY='caisseCameraId';
@@ -59,7 +60,10 @@ function render(){
   $('diff').textContent=(diff>0?'+':'')+fmt(diff);
   $('coinCount').textContent=coins.length;
   const verdict=$('verdict');
-  if(!coins.length){verdict.className='verdict wait';verdict.textContent=`Pose ${fmt(Math.max(change,0))} devant la caméra.`;}
+  if(partialCoins.length){
+    verdict.className='verdict wait';
+    verdict.textContent=`⚠️ ${partialCoins.length} pièce(s) au bord du cadre NON comptée(s) : remets-la entièrement dans le cadre, puis recompte.`;}
+  else if(!coins.length){verdict.className='verdict wait';verdict.textContent=`Pose ${fmt(Math.max(change,0))} devant la caméra.`;}
   else if(diff===0&&coins.some(c=>c.source==='camera'&&c.confidence!=null&&c.confidence<0.5)){
     /* Somme juste mais pièce douteuse (20c/50c floues, capture 14h01) :
        ne pas affirmer, demander vérification/toucher le cercle. */
@@ -68,7 +72,7 @@ function render(){
   else if(diff===0){verdict.className='verdict ok';verdict.textContent=`✅ Exact : ${fmt(posed)} — tu peux donner au client.`;navigator.vibrate?.([80,40,80]);}
   else if(diff<0){verdict.className='verdict wait';verdict.textContent=`Il manque ${fmt(-diff)}.`;}
   else{verdict.className='verdict bad';verdict.textContent=`⚠️ Trop de ${fmt(diff)}.`;}
-  $('detectedList').innerHTML=coins.map((c,i)=>`<button class="chip" data-i="${i}" title="Toucher pour corriger">${DENOMS.find(d=>d.v===c.v).label}${c.source==='camera'?' 📷':''}${c.source==='camera'&&c.confidence!=null?' '+Math.round(c.confidence*100)+'%':''}${c.source==='camera'&&c.confidence<0.5?' ⚠️':''}</button>`).join('');
+  $('detectedList').innerHTML=partialCoins.map(c=>`<span class="chip" title="Pièce coupée au bord, non comptée">⚠️ bord du cadre</span>`).join('')+coins.map((c,i)=>`<button class="chip" data-i="${i}" title="Toucher pour corriger">${DENOMS.find(d=>d.v===c.v).label}${c.source==='camera'?' 📷':''}${c.source==='camera'&&c.confidence!=null?' '+Math.round(c.confidence*100)+'%':''}${c.source==='camera'&&c.confidence<0.5?' ⚠️':''}</button>`).join('');
   document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>cycleCoin(+b.dataset.i));
   drawOverlay();
 }
@@ -88,8 +92,8 @@ for(const d of DENOMS){
   b.onpointerup=b.onpointerleave=()=>clearTimeout(timer);
   $('manualCoins').appendChild(b);
 }
-$('clearBtn').onclick=()=>{coins=[];render();};
-$('nextBtn').onclick=()=>{coins=[];$('due').value='0.00';$('paid').value='0.00';render();$('due').focus();};
+$('clearBtn').onclick=()=>{coins=[];partialCoins=[];render();};
+$('nextBtn').onclick=()=>{coins=[];partialCoins=[];$('due').value='0.00';$('paid').value='0.00';render();$('due').focus();};
 $('speakBtn').onclick=()=>{
   const posed=coins.reduce((s,c)=>s+c.v,0);
   const txt=posed?`Somme posée : ${fmt(posed).replace('€','euros')}. ${$('verdict').textContent}`:'Aucune pièce comptée.';
@@ -218,6 +222,22 @@ async function detectCoins(canvas){
       $('modelInfo').textContent='🤖 Modèle : chargement/inférence…';
       const r=await CoinModel.detectModel(canvas,0.5);
       coins=r.coins;lastMask=null;
+      /* v9 garde modèle : le modèle nano lit une 1 € bimétallique en 50 c
+         (capture 15h16). Le classique voit le centre argenté : s'il trouve
+         une bimétallique au même endroit, sa valeur prime. Les pièces
+         coupées au bord viennent aussi du classique. */
+      try{
+        const classic=runDetect(canvas,true);
+        partialCoins=classic.partialCoins||[];
+        for(const mc of coins){
+          const bi=(classic.coins||[]).find(c=>c.family==='bi'&&
+            Math.hypot((c.x-mc.x)*canvas.width,(c.y-mc.y)*canvas.height)
+              <Math.max(c.r,mc.r)*canvas.width*0.8);
+          if(bi&&mc.v<100){mc.v=bi.v;mc.family='bi';
+            mc.confidence=Math.min(mc.confidence??0.58,0.58);
+            mc.matchedBy='modèle+bimétallique';}
+        }
+      }catch(e){partialCoins=[];}
       $('debugInfo').textContent=`${APP_VERSION} · mode modèle nano · ${coins.length} pièce(s) · ${r.ms} ms sur ce téléphone · confiance affichée par pièce`;
       $('modelInfo').textContent='🤖 Mode modèle actif. Doute = cercle orange, touche le cercle pour corriger. Décoche pour revenir au classique+calibration.';
       if(!coins.length&&!autoTimer)alert('Modèle : aucune pièce détectée. Pièces grandes, séparées, bonne lumière — ou décoche le mode modèle pour le classique.');
@@ -234,12 +254,13 @@ async function detectCoins(canvas){
   coins=res.coins.filter(c=>c.diamPx>=floor);
   if(coins.length>1){const big=Math.max(...coins.map(c=>c.diamPx));
     coins=coins.filter(c=>c.diamPx>=big*0.48);}
+  partialCoins=res.partialCoins||[];
   const filtered=res.coins.length-coins.length;
   lastMask={mask:res.mask,w:canvas.width,h:canvas.height};lastDebug=res.debug;
   $('debugInfo').textContent=
     `${APP_VERSION} · méthode ${res.debug.method} · fond rgb(${res.debug.bg.join(',')}) · `+
     (filtered?`${filtered} minuscule(s) filtrée(s) · `:'')+
-    `${coins.length} pièce(s) · calibration ${res.debug.calibratedCount||0}/8 · `+
+    `${coins.length} pièce(s)${partialCoins.length?' + '+partialCoins.length+' au bord non comptée(s)':''} · calibration ${res.debug.calibratedCount||0}/8 · `+
     `échelle ${res.debug.scaleUsed||'?'} px/mm · diamètre min ${res.debug.minDiamPx||'?'}px · masque ${Math.round((res.debug.maskRatio||0)*100)}% · `+
     `essais: ${res.debug.trials.map(t=>`${t.name}:${t.coins}`).join(' ')}`;
   if(!coins.length&&!autoTimer)alert('Aucune pièce détectée. Fond uni (clair ou sombre), pièces séparées à plat, cadre rempli par les pièces, bonne lumière, bon objectif (pas grand-angle). Active « Voir le masque » dans Réglages, augmente la sensibilité, ou ajout manuel.');
@@ -339,6 +360,17 @@ function drawOverlay(){
     mctx.putImageData(img,0,0);ctx.imageSmoothingEnabled=false;
     ctx.drawImage(mc,rect.x*dpr,rect.y*dpr,rect.w*dpr,rect.h*dpr);}
   ctx.lineWidth=4*dpr;ctx.font=`bold ${18*dpr}px system-ui`;ctx.textAlign='center';
+  for(const coin of partialCoins){
+    const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
+    ctx.strokeStyle='#ff7043';ctx.setLineDash([10*dpr,8*dpr]);
+    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle='#7a2d00';const label='⚠ bord';
+    const tw=ctx.measureText(label).width+16*dpr;
+    const lx=Math.min(Math.max(x,tw/2+2),c.width-tw/2-2);
+    const ly=Math.min(Math.max(y+r+4*dpr,2),c.height-30*dpr);
+    ctx.fillRect(lx-tw/2,ly,tw,26*dpr);
+    ctx.fillStyle='white';ctx.fillText(label,lx,ly+19*dpr);
+  }
   for(const coin of coins.filter(x=>x.source==='camera')){
     const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
     const doute=coin.confidence!=null&&coin.confidence<0.5;
@@ -389,7 +421,7 @@ $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
    unique quand le nouveau SW prend la main. Fini l'ancienne version servie
    en silence depuis le cache (capture 13h48). */
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=8',{updateViaCache:'none'})
+  navigator.serviceWorker.register('sw.js?v=9',{updateViaCache:'none'})
     .then(reg=>reg.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
     try{

@@ -183,5 +183,52 @@ function woodScene(w,h,coins){
   console.log(`${ok?'OK  ':'FAIL'} v7 sombre 50+20+20c bois gris: [${got}] diam [${found.map(c=>c.diamPx)}] somme ${sum}c méthode ${debug.method}`);
 }
 
+
+/* v9 capture Mou 15h16 : 1 € bimétallique (centre argenté, anneau doré)
+   lue 50 c, trois 50 c, pièce coupée en haut du cadre non détectée.
+   Cause : famille jugée sur la moyenne du masque métal (anneau doré seul).
+   v9 : empreinte disque centre/anneau, garde calibration/modèle, partielle
+   au bord signalée non comptée. */
+{
+  const bi100={r:32,col:gold,inner:silver}; // centre argenté, anneau doré (Mou)
+  const data=scene(W,H,BG,[{x:110,y:190,...bi100},
+    {x:240,y:110,...coinSpec[50]},{x:370,y:190,...coinSpec[50]},{x:240,y:280,...coinSpec[50]}],10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a),sum=found.reduce((s,c)=>s+c.v,0);
+  const ok=JSON.stringify(got)==='[100,50,50,50]'&&sum===250;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9 1€ bimétallique + 3x50c: [${got}] somme ${sum}c familles [${found.map(c=>c.family)}]`);
+}
+{
+  const bi200={r:35,col:silver,inner:gold}; // centre doré, anneau argenté
+  const data=scene(W,H,BG,[{x:240,y:190,...bi200}],10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45});
+  const ok=found.length===1&&found[0].v===200&&found[0].family==='bi';
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9 2€ bimétallique inverse seule: [${found.map(c=>c.v)}] famille ${found[0]?.family}`);
+}
+{
+  // Calibration partielle : seules les 50 c calibrées, une 1 € ne doit
+  // jamais être écrasée en 50 c par la calibration.
+  const bi100={r:32,col:gold,inner:silver};
+  const data=scene(W,H,BG,[{x:140,y:190,...bi100},{x:340,y:190,...coinSpec[50]}],10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45,
+    calibration:{50:calibration[50]}});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a);
+  const ok=JSON.stringify(got)==='[100,50]';
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9 calibration 50c seule + 1€: [${got}] (1€ pas écrasée en 50c)`);
+}
+{
+  // Pièce coupée en haut du cadre : signalée partielle, NON comptée.
+  const data=scene(W,H,BG,[{x:240,y:8,r:33,col:gold},
+    {x:140,y:220,...coinSpec[50]},{x:340,y:220,...coinSpec[50]}],10);
+  const res=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45});
+  const sum=res.coins.reduce((s,c)=>s+c.v,0);
+  const ok=res.coins.length===2&&sum===100&&(res.partialCoins||[]).length>=1;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9 pièce coupée haut du cadre: comptées ${res.coins.length} somme ${sum}c partielles ${(res.partialCoins||[]).length}`);
+}
+
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

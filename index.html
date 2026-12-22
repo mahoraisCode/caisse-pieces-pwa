@@ -7,11 +7,11 @@
 <title>Caisse Pièces — compter le rendu</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <header>
-  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v8</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
+  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v9</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
   <button id="installBtn" class="ghost" hidden>Installer</button>
 </header>
 
@@ -23,7 +23,7 @@
     <li><b>Rapproche le téléphone</b> : les pièces doivent être <b>grandes dans le cadre</b> (à ~20-25 cm), séparées, à plat, sans se toucher. Fond uni si possible ; bois veiné toléré si pièces grandes.</li>
     <li><b>Première fois : calibre</b> tes pièces ci-dessous (50 c, 20 c, 10 c, 1 €, 2 € au minimum), une seule à la fois, grande au centre, même fond et même distance qu'à la caisse.</li>
     <li>À chaque client : tape le prix et le billet, pose les pièces du rendu, <b>Compter les pièces</b>. Vert = exact, tu donnes. Sinon l'app dit ce qui manque.</li>
-    <li>Une valeur fausse ? <b>Touche le cercle</b> de la pièce pour la corriger. Une pièce dorée seule sans calibration est devinée : calibre-la.</li>
+    <li>Une valeur fausse ? <b>Touche le cercle</b> de la pièce pour la corriger. Pièce coupée au bord du cadre = <b>non comptée</b>, remets-la entièrement dans le cadre. Une pièce dorée seule sans calibration est devinée : calibre-la.</li>
     <li><b>Client suivant →</b> et on recommence.</li>
   </ol>
 </section>
@@ -116,8 +116,8 @@
   <button id="datasetBtn">⬇ Télécharger cet exemple</button>
 </section>
 </main>
-<footer>Caisse Pièces <b id="footerVersion">v8</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
+<footer>Caisse Pièces <b id="footerVersion">v9</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-<script src="detection.js?v=8"></script><script src="model.js?v=8"></script><script src="app.js?v=8"></script>
+<script src="detection.js?v=9"></script><script src="model.js?v=9"></script><script src="app.js?v=9"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-/* Mode modèle v8 (optionnel) : détecteur nano anchor-free entraîné pièces
+/* Mode modèle v9 (optionnel) : détecteur nano anchor-free entraîné pièces
    euros (dataset Kaggle janstaffa Apache-2.0 + scènes synthétiques),
    inférence ONNX Runtime Web, 100 % local après téléchargement du modèle.
    La vision classique + calibration reste le secours par défaut. */
@@ -12,7 +12,7 @@ async function load(){
     if(!window.ort)throw new Error('ONNX Runtime Web non chargé (réseau requis la 1re fois)');
     ort.env.wasm.numThreads=Math.min(4,navigator.hardwareConcurrency||2);
     /* Modèle livré en base64 texte (le push GitHub du connecteur est UTF-8) */
-    const b64=await (await fetch('model/nano-coins.b64.txt?v=8')).text();
+    const b64=await (await fetch('model/nano-coins.b64.txt?v=9')).text();
     const bin=atob(b64.replace(/\s/g,''));const bytes=new Uint8Array(bin.length);
     for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
     session=await ort.InferenceSession.create(bytes,{executionProviders:['wasm']});

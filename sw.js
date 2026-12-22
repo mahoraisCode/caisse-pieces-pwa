@@ -1,10 +1,10 @@
-/* v8 : network-first. Avant (cache-first), le téléphone de Mou servait une
+/* v9 : network-first. Avant (cache-first), le téléphone de Mou servait une
    ancienne version des jours après la correction : faux positifs minuscules
    d'une v3 alors que la v5 était en ligne, impossible à voir sans badge.
    Maintenant : réseau d'abord (toujours la dernière version en ligne),
    cache seulement en secours hors ligne. */
-const CACHE='caisse-pieces-v8';
-const ASSETS=['.','index.html','style.css?v=7','app.js?v=7','detection.js?v=7','version.json','manifest.webmanifest','icons/icon.svg'];
+const CACHE='caisse-pieces-v9';
+const ASSETS=['.','index.html','style.css?v=9','app.js?v=9','detection.js?v=9','model.js?v=9','version.json','manifest.webmanifest','icons/icon.svg'];
 self.addEventListener('install',e=>e.waitUntil(
   caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(

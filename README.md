@@ -2,6 +2,34 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v9 — bimétallique 1 €, pièce au bord (capture Mou 15h16, 22 déc. 2026)
+
+Capture : 1 € bimétallique lue 50 c, trois 50 c lues 50 c, pièce coupée
+en haut du cadre non détectée, cercles assez alignés. On avance, autres
+pièces encore mal reconnues.
+
+Cause 1 € -> 50 c : famille jugée sur la couleur moyenne des pixels du
+masque ; le masque métal ne garde que l'anneau doré, moyenne dorée donc
+famille gold. v9 échantillonne le disque géométrique entier, centre vs
+anneau : centre argenté désaturé + anneau doré = 1 € de Mou, inverse
+(centre doré, anneau argenté) penche 2 €, taille relative aux autres
+pièces en départage, confiance basse si signaux contraires. Gardes :
+une calibration partielle (50 c seules) ne peut plus écraser une
+bimétallique en 50 c ; en mode modèle, le classique vérifie le centre
+argenté et corrige une étiquette modèle 50 c au même endroit.
+
+Pièce coupée au bord : segment de cercle touchant le cadre = signalée
+« ⚠ bord », cercle orange pointillé, NON comptée dans la somme, verdict
+demande de la remettre entièrement dans le cadre. Pièces recouvertes :
+diamètre mesuré traité en borne inférieure dans les tailles relatives.
+
+Preuves : tests synthétiques v9 verts (1 € + 3x50 c = 250 c, 2 € inverse
+seule, calibration 50 c seule + 1 € pas écrasée, pièce coupée haut =
+partielle non comptée) ; régression zone caméra capture 15h16 : 1 €
+lue 100, 50 c lues 50 c, la 50 c du haut recouverte peut encore passer
+20 c en taille seule (confiance basse ⚠️, calibration/modèle/toucher).
+Badge **v9**, en ligne : https://mahoraiscode.github.io/caisse-pieces-pwa/
+
 ## v7 — sombre/flou, masque métal, fusion de méthodes (capture Mou 14h01, 22 déc. 2026)
 
 Capture Android 14h01 (caméra 2, image sombre/floue) : 50+20+20c, app
