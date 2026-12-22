@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-const APP_VERSION='v6';
+const APP_VERSION='v7';
 let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
@@ -9,17 +9,17 @@ const CALIB_KEY='caisseCalibrationV1',CAM_KEY='caisseCameraId';
 let calibration={};
 try{calibration=JSON.parse(localStorage.getItem(CALIB_KEY)||'{}');}catch(e){calibration={};}
 const saveCalibration=()=>localStorage.setItem(CALIB_KEY,JSON.stringify(calibration));
-/* Réglages : migration v6. D'anciens réglages (sensibilité/taille min) ont pu
+/* Réglages : migration v7. D'anciens réglages (sensibilité/taille min) ont pu
    produire les faux positifs minuscules de la capture 13h48 ; on repart des
-   valeurs par défaut v6, calibration et caméra conservées. */
-const SETTINGS_KEY='caisseSettingsV6',SETTINGS_VER_KEY='caisseSettingsVersion';
+   valeurs par défaut v7, calibration et caméra conservées. */
+const SETTINGS_KEY='caisseSettingsV7',SETTINGS_VER_KEY='caisseSettingsVersion';
 (function migrateSettings(){
   try{
-    if(localStorage.getItem(SETTINGS_VER_KEY)!=='6'){
+    if(localStorage.getItem(SETTINGS_VER_KEY)!=='7'){
       ['caisseSettings','caisseSensitivity','caisseMinSize','sensitivity','minSize']
         .forEach(k=>localStorage.removeItem(k));
       localStorage.removeItem(SETTINGS_KEY);
-      localStorage.setItem(SETTINGS_VER_KEY,'6');
+      localStorage.setItem(SETTINGS_VER_KEY,'7');
     }
     const saved=JSON.parse(localStorage.getItem(SETTINGS_KEY)||'null');
     if(saved){
@@ -60,6 +60,11 @@ function render(){
   $('coinCount').textContent=coins.length;
   const verdict=$('verdict');
   if(!coins.length){verdict.className='verdict wait';verdict.textContent=`Pose ${fmt(Math.max(change,0))} devant la caméra.`;}
+  else if(diff===0&&coins.some(c=>c.source==='camera'&&c.confidence!=null&&c.confidence<0.5)){
+    /* Somme juste mais pièce douteuse (20c/50c floues, capture 14h01) :
+       ne pas affirmer, demander vérification/toucher le cercle. */
+    verdict.className='verdict wait';
+    verdict.textContent=`⚠️ ${fmt(posed)} — mais une pièce est douteuse (⚠️), vérifie avant de donner.`;}
   else if(diff===0){verdict.className='verdict ok';verdict.textContent=`✅ Exact : ${fmt(posed)} — tu peux donner au client.`;navigator.vibrate?.([80,40,80]);}
   else if(diff<0){verdict.className='verdict wait';verdict.textContent=`Il manque ${fmt(-diff)}.`;}
   else{verdict.className='verdict bad';verdict.textContent=`⚠️ Trop de ${fmt(diff)}.`;}
@@ -300,8 +305,13 @@ $('autoScan').onchange=e=>{
     if(stream&&v.videoWidth){lastFrame=captureCanvas(v,v.videoWidth,v.videoHeight);detectCoins(lastFrame);}},900);}
 };
 function drawOverlay(){
-  const c=$('overlay'),stage=c.parentElement.getBoundingClientRect();
-  c.width=stage.width*devicePixelRatio;c.height=stage.height*devicePixelRatio;
+  /* v7 : mesurer le canvas lui-même (pas le parent) — si la scène a été
+     redimensionnée après le comptage (rotation, barre d'adresse Android,
+     changement d'objectif), les cercles suivent la zone réellement peinte. */
+  const c=$('overlay'),stage=c.getBoundingClientRect();
+  if(!stage.width||!stage.height)return;
+  c.width=Math.round(stage.width*devicePixelRatio);
+  c.height=Math.round(stage.height*devicePixelRatio);
   const ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
   /* Zone réellement affichée (object-fit:contain) : sans elle, vidéo
      portrait = cercles décalés dans les bandes noires (capture 13h48). */
@@ -317,8 +327,11 @@ function drawOverlay(){
   ctx.lineWidth=4*dpr;ctx.font=`bold ${18*dpr}px system-ui`;ctx.textAlign='center';
   for(const coin of coins.filter(x=>x.source==='camera')){
     const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
-    ctx.strokeStyle='#22ff88';ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();
-    ctx.fillStyle='#0b3d2e';const label=DENOMS.find(d=>d.v===coin.v).label;
+    const doute=coin.confidence!=null&&coin.confidence<0.5;
+    ctx.strokeStyle=doute?'#ffb020':'#22ff88';
+    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();
+    ctx.fillStyle=doute?'#7a4d00':'#0b3d2e';
+    const label=DENOMS.find(d=>d.v===coin.v).label+(doute?' ?':'');
     const tw=ctx.measureText(label).width+16*dpr;
     const lx=Math.min(Math.max(x,tw/2+2),c.width-tw/2-2);
     const ly=Math.max(y-r-30*dpr,2);
@@ -338,6 +351,16 @@ $('overlay').onclick=e=>{
   if(best>=0&&bd<coins[best].r*sourceDims.w*1.4)cycleCoin(best);
 };
 window.addEventListener('resize',drawOverlay);
+window.addEventListener('orientationchange',()=>setTimeout(drawOverlay,150));
+/* Scène redimensionnée (barre d'adresse, objectif, rotation) : repeindre.
+   Vidéo qui change de résolution en cours de flux (Android caméra 2) :
+   réaligner le format de scène sur les vraies dimensions. */
+if(window.ResizeObserver)new ResizeObserver(()=>drawOverlay())
+  .observe($('overlay').parentElement);
+$('video').addEventListener('resize',()=>{
+  if($('video').videoWidth)setStageAspect($('video').videoWidth,$('video').videoHeight);
+  drawOverlay();
+});
 
 $('datasetBtn').onclick=()=>{
   if(!lastFrame){alert('Compte d’abord une photo ou une image caméra, corrige les valeurs, puis télécharge.');return;}
@@ -352,7 +375,7 @@ $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
    unique quand le nouveau SW prend la main. Fini l'ancienne version servie
    en silence depuis le cache (capture 13h48). */
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=6',{updateViaCache:'none'})
+  navigator.serviceWorker.register('sw.js?v=7',{updateViaCache:'none'})
     .then(reg=>reg.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
     try{

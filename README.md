@@ -2,6 +2,42 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v7 — sombre/flou, masque métal, fusion de méthodes (capture Mou 14h01, 22 déc. 2026)
+
+Capture Android 14h01 (caméra 2, image sombre/floue) : 50+20+20c, app
+affichait 2 cercles décalés à droite étiquetés 50+50c, 20c bas-gauche
+manquée. Diagnostic sur les pixels réels : sous cette caméra le bois est
+**gris désaturé** (r−b ≤ 9) et les pièces dorées même sombres sont
+**saturées** (r−b 47–63) ; l'ombre mange le côté gauche des pièces, donc
+les masques luminosité ne gardaient que la partie claire : bbox tronquée,
+cercle décalé, diamètre sous-estimé, 20c lue 50c, pièce sombre perdue.
+
+v7 :
+1. **Masques métal doré/cuivre** (teinte saturée) en plus des masques
+   luminosité/fond.
+2. **Fusion des méthodes complémentaires** : candidats regroupés par
+   centre, plus grand diamètre gardé (le moins tronqué), famille/empreinte
+   du candidat métal. Le métal voit la 20c sombre, clair-sur-foncé voit la
+   50c entière : ensemble, les 3 pièces.
+3. **Recentrage du cercle** sur le vrai bord (contraste de bord +
+   saturation intérieure), avec garde-fou : ne bouge que si gain net.
+4. **Valeurs relatives durcies** : résidu doublé, a priori de fréquence
+   quasi supprimé dès 2 pièces, confiance = marge sur la 2e affectation.
+   Pièce douteuse = cercle orange, étiquette « 50 c ? », verdict
+   « vérifie avant de donner » même si la somme tombe juste.
+5. **Overlay durci** : mesure du canvas lui-même, `ResizeObserver` sur la
+   scène, événement `resize` vidéo (changement de résolution Android),
+   orientation. Badge **v7**.
+
+Régression sur la zone caméra de la capture (3 découpes) : **3 pièces,
+somme 90c exacte** à chaque fois (l'affectation 50/20 peut permuter avec
+la perspective, confiance basse affichée). Tests synthétiques verts, dont
+nouveau cas sombre 50+20+20c sur bois gris.
+
+**Vérifier sur le téléphone** : fermer/rouvrir, badge vert **v7**, retester
+50+20+20c : attendu 3 cercles sur les pièces, somme 0,90 € (⚠️ possible
+si flou/sombre : séparer les pièces, plus de lumière, calibrer).
+
 ## v6 — cache, overlay portrait, pièces collées (capture Mou 13h48, 22 déc. 2026)
 
 Capture Android 13h48 : 50+20+10c grandes collées sur bois, app affichait

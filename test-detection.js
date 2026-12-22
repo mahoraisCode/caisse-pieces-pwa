@@ -167,5 +167,21 @@ function woodScene(w,h,coins){
   console.log(`${ok?'OK  ':'FAIL'} v6 containRect portrait: rect x=${r.x} y=${r.y} ${r.w}x${r.h} centre ${cx},${cy}`);
 }
 
+/* v7 régression capture Mou 14h01 : 50+20+20c, caméra 2 sombre/floue,
+   bois gris désaturé, 20c collées en bas, ombre à gauche. Avant : 2 cercles
+   décalés à droite étiquetés 50+50c, 20c bas-gauche manquée. Attendu :
+   3 pièces, somme 90c. Échelle réelle ~3 px/mm, a priori faux 3,45. */
+{
+  const darkGold=[165,140,75];
+  const data=scene(480,640,[88,90,90],[
+    {x:240,y:190,r:36,col:darkGold},
+    {x:172,y:380,r:33,col:darkGold},{x:238,y:380,r:33,col:darkGold}],8);
+  const {coins:found,debug}=detect(data,480,640,{sensitivity:55,minSize:30,pxPerMm:3.45});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a),sum=found.reduce((s,c)=>s+c.v,0);
+  const ok=found.length===3&&sum===90;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v7 sombre 50+20+20c bois gris: [${got}] diam [${found.map(c=>c.diamPx)}] somme ${sum}c méthode ${debug.method}`);
+}
+
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

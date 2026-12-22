@@ -1,4 +1,4 @@
-/* Détection pièces euros v6 — vision classique + calibration guidée par l'utilisateur.
+/* Détection pièces euros v7 — vision classique + calibration guidée par l'utilisateur.
    Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
    aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
    lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
@@ -95,6 +95,43 @@ function edgeContrast(data,w,h,cx,cy,radius){
   if(inn[0].length<20||out[0].length<20)return 0;
   const mi=inn.map(median),mo=out.map(median);
   return Math.hypot(mi[0]-mo[0],mi[1]-mo[1],mi[2]-mo[2]);
+}
+
+/* Recentrage du cercle (capture Mou 14h01, caméra 2 sombre/floue) :
+   l'ombre mange le côté gauche des pièces, le masque ne garde que la partie
+   claire => bbox tronquée, cercle décalé à droite, diamètre sous-estimé,
+   20c lue 50c. On cherche, autour du centroïde du masque, le cercle
+   (centre ±18 % R, rayon 0,92–1,20 R) qui maximise contraste de bord +
+   saturation dorée intérieure. Le vrai bord tranche même dans l'ombre. */
+function interiorGold(data,w,h,cx,cy,radius){
+  let s=0,n=0;
+  for(let gy=-4;gy<=4;gy++)for(let gx=-4;gx<=4;gx++){
+    if(gx*gx+gy*gy>16)continue;
+    const x=Math.round(cx+gx*radius/5),y=Math.round(cy+gy*radius/5);
+    if(x<0||y<0||x>=w||y>=h)continue;
+    const i=(y*w+x)*4;s+=(data[i]-data[i+2])+(data[i+1]-data[i+2]);n++;
+  }
+  return n?s/n:0;
+}
+function refineCircle(data,w,h,cx,cy,radius,split){
+  const maxShift=radius*(split?0.10:0.18);
+  const baseScore=edgeContrast(data,w,h,cx,cy,radius)
+    +interiorGold(data,w,h,cx,cy,radius)*0.55;
+  let best={cx,cy,r:radius,score:baseScore};
+  for(const rs of [0.97,1,1.05,1.10,1.16]){
+    const r=radius*rs;
+    for(let dy=-maxShift;dy<=maxShift+1;dy+=Math.max(2,radius*0.06))
+    for(let dx=-maxShift;dx<=maxShift+1;dx+=Math.max(2,radius*0.06)){
+      const x=cx+dx,y=cy+dy;
+      if(x-r<1||y-r<1||x+r>=w-1||y+r>=h-1)continue;
+      const score=edgeContrast(data,w,h,x,y,r)+interiorGold(data,w,h,x,y,r)*0.55
+        -Math.hypot(dx,dy)*0.8-Math.abs(rs-1)*r*1.2;
+      if(score>best.score)best={cx:x,cy:y,r,score};
+    }
+  }
+  /* Garde-fou : ne bouger que si le gain est net, sinon le recentrage
+     dégrade les cas propres (régressions synthétiques v7). */
+  return best.score>baseScore+8?best:{cx,cy,r:radius,score:baseScore};
 }
 
 /* Empreinte d'une pièce : indépendante de la distance sauf diamRatio (faible poids).
@@ -239,25 +276,31 @@ function components(data,mask,w,h,opts,bg){
     if(aspect<0.74||aspect>1.36||fill<0.54||circularity<0.50){rejected.shape++;return;}
     const touches=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
     if(touches&&fill<0.62){rejected.border++;return;}
-    const cx=(minx+maxx)/2,cy=(miny+maxy)/2;
-    const edge=edgeContrast(data,w,h,cx,cy,diam/2);
-    if(edge<18){rejected.edge++;return;}
+    let cx=(minx+maxx)/2,cy=(miny+maxy)/2;
     const r=ns?sr/ns:128,g=ns?sg/ns:128,b=ns?sb/ns:128;
     const family=classifyFamily(r,g,b);
-    const mm=diam/Math.max(opts.pxPerMm,0.1);
+    /* v7 : recentrer sur le vrai bord avant de juger (ombre = bbox tronquée).
+       Une pièce dorée/cuivre saturée n'est pas rejetée sur le seul contraste
+       de bord : dans le noir, le bord est faible mais la teinte tranche. */
+    const refined=refineCircle(data,w,h,cx,cy,diam/2,depth>0);
+    cx=refined.cx;cy=refined.cy;
+    const diamRef=Math.round(refined.r*2);
+    const edge=edgeContrast(data,w,h,cx,cy,refined.r);
+    if(edge<18&&(r-b)<34){rejected.edge++;return;}
+    const mm=diamRef/Math.max(opts.pxPerMm,0.1);
     const cand=DENOMS.filter(d=>d.family===family);
     const best=cand.reduce((a,d)=>Math.abs(d.d-mm)<Math.abs(a.d-mm)?d:a,cand[0]);
     const roundness=1-Math.abs(1-aspect);
     /* Correction perspective : une pièce en haut du cadre paraît plus
        petite qu'en bas si le téléphone est incliné (ellipse bh/bw<1). */
     const tiltK=bw>=bh?Math.min(0.9,Math.max(0,(1-bh/bw)*7)):0;
-    const diamCorr=Math.round(diam*Math.exp(-tiltK*(cy/h-0.5)));
-    found.push({v:best.v,x:cx/w,y:cy/h,r:diam/2/w,diamCorr,
-      source:'camera',family,mm:Math.round(mm*10)/10,diamPx:Math.round(diam),
+    const diamCorr=Math.round(diamRef*Math.exp(-tiltK*(cy/h-0.5)));
+    found.push({v:best.v,x:cx/w,y:cy/h,r:diamRef/2/w,diamCorr,
+      source:'camera',family,mm:Math.round(mm*10)/10,diamPx:diamRef,
       score:roundness*fill*(depth?0.97:1),fill:Math.round(fill*100)/100,
       circularity:Math.round(circularity*100)/100,edge:Math.round(edge),bw,bh,
       split:depth>0,
-      fingerprint:fingerprint(data,w,pixels,cx,cy,diam/2,bg)});
+      fingerprint:fingerprint(data,w,pixels,cx,cy,diamRef/2,bg)});
   }
   for(let start=0;start<w*h;start++){
     if(!mask[start]||seen[start])continue;
@@ -302,7 +345,7 @@ function classifyRelative(coins,pxPerMmPrior){
   for(const [family,group] of Object.entries(groups)){
     const denoms=DENOMS.filter(d=>d.family===family);
     if(group.length>8)continue; // trop de combinaisons, garder l'absolu
-    let best=null;
+    let best=null,secondScore=Infinity;
     const assign=new Array(group.length);
     (function rec(i){
       if(i===group.length){
@@ -319,18 +362,29 @@ function classifyRelative(coins,pxPerMmPrior){
            13h48, pièces grandes (échelle réelle 5,9 px/mm, a priori 3,4) :
            l'a priori battait les ratios exacts 142/131/116 px et lisait
            50+50+20 au lieu de 50+20+10. Les ratios priment. */
-        const score=residual
+        /* v7 : résidu doublé, a priori de fréquence quasi supprimé dès
+           2 pièces. Capture 14h01 : 50+20+20c, diamètres tronqués proches,
+           l'a priori « 50c fréquente » lisait 50+50. Les ratios décident,
+           la fréquence ne départage que les égalités parfaites. */
+        const score=residual*2
           +(single?0.12:0.015)*Math.pow(Math.log(scale/Math.max(pxPerMmPrior,0.1)),2)
-          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:0.5),0);
-        if(!best||score<best.score)best={score,assign:[...assign],scale,residual};
+          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:0.15),0);
+        if(!best||score<best.score){if(best)secondScore=Math.min(secondScore,best.score);
+          best={score,assign:[...assign],scale,residual};}
+        else secondScore=Math.min(secondScore,score);
         return;
       }
       for(let a=0;a<denoms.length;a++){assign[i]=a;rec(i+1);}
     })(0);
+    /* Confiance = marge sur la 2e affectation. Marge faible (diamètres
+       tronqués/flou) => confiance basse affichée ⚠️, jamais un 50c affirmé
+       sur une 20c douteuse : l'utilisateur touche le cercle pour corriger. */
+    const margin=secondScore-best.score;
     group.forEach((c,j)=>{
       c.v=denoms[best.assign[j]].v;c.matchedBy='tailles relatives';
       c.mm=Math.round((c.diamCorr||c.diamPx)/best.scale*10)/10;
-      c.confidence=group.length>1&&best.residual<0.01?0.6:0.4;
+      c.confidence=group.length===1?0.4
+        :margin>0.01?0.65:margin>0.003?0.55:0.42;
     });
   }
   return coins;
@@ -353,10 +407,18 @@ function detect(data,w,h,options){
     ['fond-bords-sensible',p=>{const i=p*4,dr=data[i]-bg[0],dg=data[i+1]-bg[1],db=data[i+2]-bg[2];
       return Math.sqrt(dr*dr+dg*dg+db*db)>distThr*0.55;}],
     ['clair-sur-fonce',p=>lum[p]>thrOtsu+8],
-    ['fonce-sur-clair',p=>lum[p]<thrOtsu-8]
+    ['fonce-sur-clair',p=>lum[p]<thrOtsu-8],
+    /* v7 capture Mou 14h01 : bois gris désaturé (r-b <= 9) sous sa caméra 2,
+       pièces dorées même sombres saturées (r-b 47-63, g-b 34-41). La teinte
+       métal sépare là où la luminosité échoue (ombre, flou). Cuivre inclus ;
+       bimétalliques couvertes par les autres méthodes. */
+    ['metal-dore-cuivre',p=>{const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
+      return (r-b)>22&&(g-b)>13&&r>g*0.86;}],
+    ['metal-sensible',p=>{const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
+      return (r-b)>15&&(g-b)>9&&r>g*0.86&&(r-b)>r*0.14;}]
   ];
   let best=null;
-  const trials=[];
+  const trials=[],pool=[];
   for(const [name,fn] of makers){
     let mask=new Uint8Array(w*h),count=0;
     for(let p=0;p<w*h;p++)if(fn(p)){mask[p]=1;count++;}
@@ -377,8 +439,44 @@ function detect(data,w,h,options){
     trials.push({name,ratio:Math.round(ratio*1000)/1000,coins:res.coins.length,
       score:Math.round(score*100)/100,rejected:res.rejected});
     if(res.coins.length&&(!best||score>best.score))best={coins:res.coins,mask,score,method:name,rejected:res.rejected,ratio};
+    if(score>=0.55&&res.coins.length<=14)
+      for(const c of res.coins)pool.push(Object.assign({},c,{method:name}));
   }
   if(!best)return {coins:[],mask:new Uint8Array(w*h),debug:{bg,thrOtsu,distThr,trials,method:'aucune',minDiamPx:opts.minSize}};
+  /* v7 fusion des méthodes complémentaires (capture 14h01) : le masque
+     métal voit la 20c sombre en bas à gauche mais tronque la 50c du haut
+     dans l'ombre ; clair-sur-foncé voit la 50c entière mais perd la 20c
+     sombre. On regroupe les candidats par centre, on garde le plus grand
+     diamètre du groupe (le moins tronqué), borné pour écarter une forme
+     fusionnée géante. */
+  if(pool.length>best.coins.length){
+    const med=median(best.coins.map(c=>c.diamPx));
+    const clusters=[];
+    for(const c of pool.sort((a,b)=>b.diamPx-a.diamPx)){
+      if(c.diamPx>med*1.45)continue;
+      const cl=clusters.find(k=>Math.hypot((k[0].x-c.x)*w,(k[0].y-c.y)*h)
+        <Math.max(k[0].diamPx,c.diamPx)*0.55);
+      if(cl)cl.push(c);else clusters.push([c]);
+    }
+    /* Famille/empreinte du candidat métal si présent : le candidat
+       clair-sur-foncé voit la pièce entière mais sa couleur moyenne,
+       tirée par l'ombre, la classe bimétallique (2 € sur une 20 c). */
+    let merged=clusters.map(k=>{
+      const coin=Object.assign({},k[0]);
+      const metal=k.find(c=>c.method&&c.method.startsWith('metal'));
+      if(metal){coin.family=metal.family;coin.fingerprint=metal.fingerprint;}
+      return coin;
+    });
+    if(merged.length>1){
+      const big=Math.max(...merged.map(c=>c.diamPx));
+      merged=merged.filter(c=>c.diamPx>=big*0.48);
+    }
+    if(merged.length>=best.coins.length&&merged.length<=best.coins.length+3
+       &&merged.length<=14){
+      best={coins:merged,mask:best.mask,score:best.score,
+        method:best.method+'+fusion',rejected:best.rejected,ratio:best.ratio};
+    }
+  }
   const cls=classifyCoins(best.coins,opts.calibration,opts.scaleKnown?opts.pxPerMm:null);
   classifyRelative(best.coins,opts.pxPerMm);
   return {coins:best.coins,mask:best.mask,debug:{bg,thrOtsu,distThr,trials,
