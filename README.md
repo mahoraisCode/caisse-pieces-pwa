@@ -203,3 +203,43 @@ Corrections :
 Résultat sur la capture Mou : exactement 1 pièce, 50 c. Tests ajoutés :
 bois veiné portrait 1×50 c, bois sans pièce = 0, bois 4×50 c = 2,00 €,
 validation calibration (bonne/petite/hors-centre/multiple).
+
+## v8 — mode modèle entraîné (expérimental, 22 déc. 2026)
+
+Demande Mou : essayer YOLO. Le clone officiel YOLOX a échoué un contrôle
+de sécurité d'exécution côté agent : code et poids officiels non utilisés.
+À la place : détecteur nano anchor-free (style YOLOX, 0,78 M paramètres)
+écrit et entraîné ici, CPU sans GPU (~35 min au total, 2 phases).
+
+Données :
+- Kaggle `janstaffa/euro-coins-dataset`, **Apache 2.0** : 150 images
+  720x960, 336 boîtes, 8 classes (1c:41, 2c:51, 5c:56, 10c:32, 20c:50,
+  50c:27, 1€:51, 2€:28). 120 train / 30 test jamais vues.
+- Roboflow Euro Coins Detection (7 877 images, CC BY 4.0) : téléchargement
+  exige une clé API Roboflow, non récupéré.
+- HF EURO_Coin_Dataset (12 878 images classification) : CC BY-NC 4.0,
+  recherche non commerciale, écarté pour la caisse.
+- Scènes synthétiques : crops pièces Kaggle collés à taille réelle relative
+  sur bois de Mou/fonds variés, ombres, rotations, jitter.
+- **Vidéo Mou (26,7 s, 1080x2400, 800 frames)** : 27 frames extraites
+  (1/s). Étiquetage visuel de 3 frames, split temporel : train f_003
+  (18 pièces) + f_008 (22), test f_025 (22, jamais entraînée). Même tas
+  de pièces toute la vidéo : le split temporel évite les frames quasi
+  identiques mais pas la fuite d'arrangement, à dire honnêtement.
+  Sommes étiquetées 647/619/675 c pour le même tas : incertitude
+  d'étiquetage réelle sur 10/20/50c et cuivre, ~±50 c.
+
+Résultats (seuil 0,35, CPU) :
+- Kaggle test 30 images : somme exacte 14/30, ~49/63 pièces bonne valeur.
+- Photos Mou : 20c seule exacte ; 3x50c détectées mais lues 20/10/20 ;
+  50+20+10c : 1 pièce vue ; capture sombre 50+20+20 : 2 pièces fausses.
+- Vidéo test f_025 (pièces minuscules, loin) : 1 pièce vue sur 22.
+- Classique v7 sur ses cas : 80c et 150c exacts, 90c exact. **Le modèle
+  ne bat pas encore le classique** : mode optionnel décoché par défaut,
+  classique + calibration = secours, correction au toucher gardée.
+
+Modèle ONNX 3,15 Mo (livré en base64 texte 4,1 Mo, push connecteur
+UTF-8), entrée 320x320 recadrage carré central, ONNX Runtime Web WASM,
+~10 ms CPU ici, téléphone à mesurer (affiché dans l'app).
+Prochaine étape précision : plus de photos/vidéos étiquetées caisse réelle
+(arrangements différents), puis réentraîner.

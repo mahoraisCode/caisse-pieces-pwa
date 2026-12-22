@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-const APP_VERSION='v7';
+const APP_VERSION='v8';
 let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
@@ -211,8 +211,22 @@ function runDetect(canvas,useCalibration=true){
     sensitivity:+$('sensitivity').value,minSize:+$('minSize').value,pxPerMm,
     calibration:useCalibration?calibration:null,scaleKnown:false});
 }
-function detectCoins(canvas){
+async function detectCoins(canvas){
   sourceDims={w:canvas.width,h:canvas.height};
+  if($('useModel')?.checked&&window.CoinModel){
+    try{
+      $('modelInfo').textContent='🤖 Modèle : chargement/inférence…';
+      const r=await CoinModel.detectModel(canvas,0.5);
+      coins=r.coins;lastMask=null;
+      $('debugInfo').textContent=`${APP_VERSION} · mode modèle nano · ${coins.length} pièce(s) · ${r.ms} ms sur ce téléphone · confiance affichée par pièce`;
+      $('modelInfo').textContent='🤖 Mode modèle actif. Doute = cercle orange, touche le cercle pour corriger. Décoche pour revenir au classique+calibration.';
+      if(!coins.length&&!autoTimer)alert('Modèle : aucune pièce détectée. Pièces grandes, séparées, bonne lumière — ou décoche le mode modèle pour le classique.');
+      render();return;
+    }catch(e){
+      $('modelInfo').textContent='🤖 Modèle indisponible ('+e.message+') — retour vision classique.';
+      $('useModel').checked=false;
+    }
+  }
   const res=runDetect(canvas,true);
   /* Défense en profondeur : même si un vieux detection.js traîne en cache,
      aucune pièce minuscule ne passe (plancher 7,2 % + cohérence de taille). */
@@ -375,7 +389,7 @@ $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
    unique quand le nouveau SW prend la main. Fini l'ancienne version servie
    en silence depuis le cache (capture 13h48). */
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=7',{updateViaCache:'none'})
+  navigator.serviceWorker.register('sw.js?v=8',{updateViaCache:'none'})
     .then(reg=>reg.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
     try{
