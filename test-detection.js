@@ -1,5 +1,5 @@
 // Tests synthétiques variés: node test-detection.js
-const {detect,validateCalibrationCoin,containRect}=require('./detection.js');
+const {detect,validateCalibrationCoin,findGuideCoin,containRect,CALIB_MIN_RATIO,CALIB_GUIDE_RATIO}=require('./detection.js');
 function scene(w,h,bg,coins,noise){
   const data=new Uint8ClampedArray(w*h*4);let seed=42;
   const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;};
@@ -116,7 +116,7 @@ function woodScene(w,h,coins){
 {
   const good=detect(scene(W,H,BG,[{x:240,y:190,...coinSpec[50]}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
   const v1=validateCalibrationCoin(good.coins,W,H);
-  const small=detect(scene(W,H,BG,[{x:240,y:190,r:20,col:gold}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const small=detect(scene(W,H,BG,[{x:240,y:190,r:16,col:gold}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
   const v2=validateCalibrationCoin(small.coins,W,H);
   const off=detect(scene(W,H,BG,[{x:90,y:190,...coinSpec[50]}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
   const v3=validateCalibrationCoin(off.coins,W,H);
@@ -230,5 +230,40 @@ function woodScene(w,h,coins){
   console.log(`${ok?'OK  ':'FAIL'} v9 pièce coupée haut du cadre: comptées ${res.coins.length} somme ${sum}c partielles ${(res.partialCoins||[]).length}`);
 }
 
+
+/* v9.2 capture Mou 15h52 : pièce nette à 20-25 cm, petite dans l'ancien
+   cercle guide de 62 % ; rapprocher = flou. Guide réduit à 38 %, seuil
+   calibration abaissé à 10,5 % du petit côté, zoom numérique du centre
+   côté app. Une pièce nette de diamètre ~12,6 % du petit côté doit passer. */
+{
+  const data=scene(W,H,BG,[{x:240,y:190,r:24,col:gold}],10);
+  const found=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const v=validateCalibrationCoin(found.coins,W,H);
+  const ok=v.ok&&CALIB_GUIDE_RATIO===0.38&&CALIB_MIN_RATIO===0.105;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9.2 pièce nette plus petite acceptée: ok=${v.ok} diam=${found.coins[0]?.diamPx}px guide=${CALIB_GUIDE_RATIO} seuil=${CALIB_MIN_RATIO}`);
+}
+{
+  // Portrait bois, pièce seule au centre à distance nette (type capture Mou)
+  const data=woodScene(675,900,[{x:338,y:450,r:62}]);
+  const found=detect(data,675,900,{sensitivity:55,minSize:30,pxPerMm:3.44});
+  const v=validateCalibrationCoin(found.coins,675,900);
+  const ok=v.ok&&found.coins.length===1;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9.2 portrait bois pièce seule nette: ${found.coins.length} pièce(s) validation=${v.ok} diam=${found.coins[0]?.diamPx}px`);
+}
+
+{
+  // Chercheur guidé : pièce bimétallique pâle sur bois gris (capture Mou),
+  // et refus du bois sans pièce (score sous le seuil app 50).
+  const pale=scene(675,900,[88,82,76],
+    [{x:358,y:492,r:102,col:[120,115,108],inner:[137,120,86]}],8);
+  const g=findGuideCoin(pale,675,900);
+  const empty=findGuideCoin(woodScene(675,900,[]),675,900);
+  const ok=g&&g.guideScore>=50&&Math.abs(g.x-0.53)<0.06&&Math.abs(g.y-0.55)<0.06
+    &&empty.guideScore<50;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v9.2 chercheur guidé pièce pâle: score=${g?.guideScore} centre=${g?.x.toFixed(2)},${g?.y.toFixed(2)} diam=${g?.diamPx}px bois-vide=${empty.guideScore}`);
+}
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-const APP_VERSION='v9.1';
+const APP_VERSION='v9.2';
 let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
@@ -130,8 +130,8 @@ async function startCamera(){
   stopStream();
   const deviceId=$('cameraSelect').value||localStorage.getItem(CAM_KEY)||'';
   const attempts=[];
-  if(deviceId)attempts.push({deviceId:{exact:deviceId},width:{ideal:1920},height:{ideal:1440}});
-  attempts.push({facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1440}});
+  if(deviceId)attempts.push({deviceId:{exact:deviceId},width:{ideal:1920},height:{ideal:1440},focusMode:{ideal:'continuous'},exposureMode:{ideal:'continuous'}});
+  attempts.push({facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1440},focusMode:{ideal:'continuous'},exposureMode:{ideal:'continuous'}});
   attempts.push(true);
   let lastErr=null;
   for(const video of attempts){
@@ -157,7 +157,7 @@ async function startCamera(){
     if(settings.deviceId)$('cameraSelect').value=settings.deviceId;
     const label=$('cameraSelect').selectedOptions[0]?.textContent||track.label||'caméra';
     $('camInfo').textContent=`Objectif : ${label} · ${settings.width||$('video').videoWidth}×${settings.height||$('video').videoHeight}`+
-      `${settings.facingMode?' · '+settings.facingMode:''}. Sur Android, si les pièces sont minuscules, change d'objectif : évite le grand-angle.`;
+      `${settings.facingMode?' · '+settings.facingMode:''}. Objectif principal arrière, 20–25 cm, image nette d’abord : ne rapproche pas si ça devient flou, évite le grand-angle. Touche la pièce à l’écran pour relancer le point si ton téléphone l’accepte.`;
   }catch(e){
     $('camStatus').textContent='erreur lecture';
     alert('Caméra ouverte mais lecture impossible : '+e.message);
@@ -180,6 +180,16 @@ $('flipCam').onclick=()=>{
 };
 navigator.mediaDevices?.addEventListener?.('devicechange',listCameras);
 listCameras();
+$('video').addEventListener('click',async()=>{
+  const track=stream?.getVideoTracks()[0];if(!track)return;
+  try{
+    const caps=track.getCapabilities?.()||{},adv={};
+    if(caps.focusMode?.includes('single-shot'))adv.focusMode='single-shot';
+    else if(caps.focusMode?.includes('continuous'))adv.focusMode='continuous';
+    if(caps.exposureMode?.includes('continuous'))adv.exposureMode='continuous';
+    if(Object.keys(adv).length)await track.applyConstraints({advanced:[adv]});
+  }catch(e){/* focus tactile non supporté : les conseils 20-25 cm restent */}
+});
 $('torchBtn').onclick=async()=>{
   const track=stream?.getVideoTracks()[0];if(!track)return;
   const cur=track.getSettings().torch||false;
@@ -268,6 +278,14 @@ async function detectCoins(canvas){
 }
 
 /* Calibration guidée : une pièce seule par capture, empreinte en localStorage. */
+function syncCalibSticky(){
+  const bar=$('calibSticky');if(!bar)return;
+  const d=DENOMS.find(x=>x.v===calibTarget);
+  bar.hidden=!d;
+  if(d)$('calibStickyText').textContent=
+    `🎯 Calibrage ${calibratedCount()}/8 — ${d.label} seule, nette à 20–25 cm, dans le petit cercle.`;
+  $('calibCaptureSticky').disabled=$('calibCapture').disabled;
+}
 function renderCalibration(){
   $('calibProgress').textContent=calibratedCount()+'/8 calibrées';
   $('calibGuide').style.display=calibTarget?'grid':'none';
@@ -279,10 +297,24 @@ function renderCalibration(){
     b.innerHTML=`${d.label}<small>${n?'✓ ×'+n:'à faire'}</small>`;
     b.onclick=()=>{calibTarget=d.v;$('calibCapture').disabled=false;
       $('calibInstruction').className='verdict wait';
-      $('calibInstruction').textContent=`Pose UNE pièce de ${d.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer.`;
+      $('calibInstruction').textContent=`Pose UNE pièce de ${d.label} seule, nette à 20–25 cm, dans le petit cercle guide. Pas besoin de le remplir : si ça devient flou, recule. Puis Capturer.`;
       renderCalibration();};
     $('calibCoins').appendChild(b);
   }
+  syncCalibSticky();
+}
+$('calibCaptureSticky').onclick=()=>$('calibCapture').click();
+/* Zoom numérique centre pour le calibrage v9.2 : à 20-25 cm net, la pièce
+   est petite dans le cadre (capture Mou 15h52) et rapprocher = flou.
+   On recadre le centre (72 %) et on l'agrandit à la taille d'analyse ;
+   coordonnées et diamRatio sont ramenés à l'image d'origine ensuite. */
+function centerZoomCanvas(canvas,ratio=0.72){
+  const cw=Math.round(canvas.width*ratio),ch=Math.round(canvas.height*ratio);
+  const x0=Math.round((canvas.width-cw)/2),y0=Math.round((canvas.height-ch)/2);
+  const c=document.createElement('canvas');c.width=canvas.width;c.height=canvas.height;
+  const ctx=c.getContext('2d');ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(canvas,x0,y0,cw,ch,0,0,c.width,c.height);
+  return {canvas:c,x0,y0,cw,ch,zoom:canvas.width/cw};
 }
 $('calibCapture').onclick=()=>{
   if(!calibTarget)return;
@@ -292,9 +324,29 @@ $('calibCapture').onclick=()=>{
   else if(lastFrame)canvas=lastFrame;
   if(!canvas){alert('Ouvre d’abord la caméra (ou prends une photo), pose la pièce seule, puis Capturer.');return;}
   lastFrame=canvas;
-  const res=runDetect(canvas,false);
-  lastMask={mask:res.mask,w:canvas.width,h:canvas.height};
-  const check=CoinDetect.validateCalibrationCoin(res.coins,canvas.width,canvas.height);
+  const zoom=centerZoomCanvas(canvas);
+  const res=runDetect(zoom.canvas,false);
+  lastMask=null; // masque du zoom centre : ne pas le dessiner sur l'image entière
+  let check=CoinDetect.validateCalibrationCoin(res.coins,zoom.canvas.width,zoom.canvas.height);
+  if(!check.ok&&check.reason!=='multiple'){
+    /* v9.2 : pièce pâle non segmentée (capture Mou 15h52) — chercheur
+       guidé dans le petit cercle, valeur déjà dite par l'utilisateur. */
+    try{
+      const zctx=zoom.canvas.getContext('2d');
+      const zdata=zctx.getImageData(0,0,zoom.canvas.width,zoom.canvas.height).data;
+      const guide=CoinDetect.findGuideCoin(zdata,zoom.canvas.width,zoom.canvas.height);
+      if(guide&&guide.guideScore>=50)check={ok:true,coin:guide,viaGuide:true};
+    }catch(e){}
+  }
+  if(check.coin){ // retour aux coordonnées de l'image d'origine (overlay)
+    const c=check.coin;
+    c.x=(zoom.x0+c.x*zoom.cw)/canvas.width;
+    c.y=(zoom.y0+c.y*zoom.ch)/canvas.height;
+    c.r=c.r*zoom.cw/canvas.width;
+    c.diamPx=Math.round(c.diamPx*zoom.cw/canvas.width);
+    if(c.fingerprint)c.fingerprint.diamRatio=
+      Math.round(c.fingerprint.diamRatio*zoom.cw/canvas.width*10000)/10000;
+  }
   if(!check.ok){
     $('calibStatus').textContent='❌ '+check.message;
     $('calibInstruction').className='verdict bad';
@@ -310,7 +362,7 @@ $('calibCapture').onclick=()=>{
   const d=DENOMS.find(x=>x.v===calibTarget);
   coins=[Object.assign({},coin,{v:calibTarget,confidence:1,matchedBy:'calibration'})];
   $('calibStatus').textContent=
-    `✅ ${d.label} mémorisée (${entry.samples.length} capture(s), diamètre vu ${coin.diamPx}px). `+
+    `✅ ${d.label} mémorisée (${entry.samples.length} capture(s), zoom centre ×${zoom.zoom.toFixed(1)}${check.viaGuide?', chercheur guidé':''}, diamètre vu ${coin.diamPx}px à distance nette). `+
     'Refais pile/face si tu veux, ou Pièce suivante.';
   $('calibInstruction').className='verdict ok';
   $('calibInstruction').textContent=`${d.label} calibrée ✓ — ${calibratedCount()}/8 pièces connues.`;
@@ -325,7 +377,7 @@ $('calibCapture').onclick=()=>{
       const next=DENOMS.find(d=>!calibration[d.v]?.samples?.length);
       if(next){calibTarget=next.v;$('calibCapture').disabled=false;
         $('calibInstruction').className='verdict wait';
-        $('calibInstruction').textContent=`✓ ${calibratedCount()}/8 — maintenant UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide, puis Capturer.`;
+        $('calibInstruction').textContent=`✓ ${calibratedCount()}/8 — maintenant UNE pièce de ${next.label} seule, nette à 20–25 cm, dans le petit cercle guide, puis Capturer.`;
         renderCalibration();}
     }
   }
@@ -336,7 +388,7 @@ $('calibNext').onclick=()=>{
   $('calibInstruction').className='verdict wait';
   $('calibInstruction').textContent=calibratedCount()===8
     ?'8/8 calibrées 🎉 Pose maintenant plusieurs pièces et Compter.'
-    :`Pose UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer.`;
+    :`Pose UNE pièce de ${next.label} seule, nette à 20–25 cm, dans le petit cercle guide. Pas besoin de le remplir : si ça devient flou, recule. Puis Capturer.`;
   renderCalibration();
 };
 $('calibReset').onclick=()=>{
@@ -435,7 +487,7 @@ $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
    unique quand le nouveau SW prend la main. Fini l'ancienne version servie
    en silence depuis le cache (capture 13h48). */
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=9.1',{updateViaCache:'none'})
+  navigator.serviceWorker.register('sw.js?v=9.2',{updateViaCache:'none'})
     .then(reg=>reg.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
     try{
@@ -460,7 +512,7 @@ $('updateBtn').onclick=async()=>{
   location.reload();
 };
 
-/* v9.1 — onboarding calibrage dès l’arrivée (demande Mou).
+/* v9.2 — onboarding calibrage dès l’arrivée (demande Mou).
    Calibration incomplète (<8/8) : écran bloquant au chargement, choix
    explicite calibrer ou passer (avec avertissement). Passer ne bloque
    pas définitivement : bandeau « Reprendre » permanent, et la demande
@@ -503,10 +555,10 @@ async function startGuidedCalibration(){
   const next=nextCalibDenom();
   if(next){calibTarget=next.v;$('calibCapture').disabled=false;
     $('calibInstruction').className='verdict wait';
-    $('calibInstruction').textContent=`Pose UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer. (${calibratedCount()}/8)`;}
+    $('calibInstruction').textContent=`Pose UNE pièce de ${next.label} seule, nette à 20–25 cm, dans le petit cercle guide. Pas besoin de le remplir : si ça devient flou, recule. Puis Capturer. (${calibratedCount()}/8)`;}
   renderCalibration();
   if(!stream)await startCamera();
-  $('calibCard').scrollIntoView({behavior:'smooth',block:'start'});
+  document.querySelector('.cameraCard')?.scrollIntoView({behavior:'smooth',block:'start'});
 }
 $('onboardingStart').onclick=startGuidedCalibration;
 $('calibBannerBtn').onclick=startGuidedCalibration;

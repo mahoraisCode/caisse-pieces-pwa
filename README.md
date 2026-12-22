@@ -2,6 +2,25 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v9.2 — calibrage net à 20–25 cm (capture Mou 15h52, 22 déc. 2026)
+
+Capture : pièce seule dans le cercle guide, mais cercle trop grand —
+à distance nette la pièce paraît petite dedans, et rapprocher encore
+l’appareil rend l’image floue. Bouton Capturer hors écran, texte sur la pièce.
+
+Corrections : cercle guide réduit de 62 % à **38 %** du cadre, texte
+déplacé en haut hors de la pièce (« nette à 20–25 cm, pas besoin de
+remplir le cercle »), seuil calibration abaissé de 16 % à **10,5 %** du
+petit côté, **zoom numérique du centre (×1,4)** pour l’analyse de
+calibrage (coordonnées et empreinte ramenées à l’image d’origine),
+**chercheur guidé** de secours si la segmentation ne voit pas la pièce
+pâle (scan du petit cercle, contraste du bord réel, seuil qui refuse le
+bois sans pièce), bouton **Capturer sticky juste sous la caméra**, parcours guidé qui
+reste sur la caméra, focus/exposition continus demandés à l’ouverture
+et relance du point au toucher de la vidéo si le téléphone l’accepte.
+Conseil affiché : objectif principal arrière, 20–25 cm, net d’abord,
+ne pas rapprocher si ça devient flou. Badge **v9.2**.
+
 ## v9.1 — calibrage demandé dès l’arrivée (demande Mou, 22 déc. 2026)
 
 Dès l’ouverture, si le calibrage est incomplet (< 8/8), un écran

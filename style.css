@@ -100,3 +100,19 @@ select{max-width:100%}
 .calibBanner[hidden]{display:none}
 .calibBanner span{flex:1 1 220px}
 @media(max-width:420px){.onboarding{padding:8px}.onboardingCard{padding:16px}.onboardingSteps{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.onboardingStep{font-size:15px;padding:8px 2px}}
+
+/* v9.2 — calibrage net à 20-25 cm (capture Mou 15h52) : l'ancien cercle
+   de 62 % exigeait une distance où son téléphone ne fait plus le point.
+   Petit guide réaliste, texte hors de la pièce, Capturer sticky sous caméra. */
+#calibGuide span.guideCircle{width:min(38%,190px);aspect-ratio:1;border:4px dashed #22ff88;border-radius:50%;
+  background:transparent;padding:0;display:block}
+#calibGuide .guideLabel{position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  width:max-content;max-width:calc(100% - 20px);border:0;border-radius:999px;aspect-ratio:auto;
+  background:#0b3d2ee6;color:#d8ffe9;font-weight:800;text-align:center;
+  padding:7px 12px;font-size:14px;line-height:1.25;text-shadow:none}
+.calibSticky{position:sticky;bottom:10px;z-index:4;display:flex;gap:10px;align-items:center;
+  background:#0b3d2e;color:white;border-radius:16px;padding:10px;margin-top:10px;
+  box-shadow:0 8px 24px #0005}
+.calibSticky[hidden]{display:none}
+.calibSticky span{flex:1 1 auto;font-weight:800;line-height:1.3}
+.calibSticky button{flex:0 0 auto;min-height:52px;font-size:18px}

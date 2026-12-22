@@ -1,4 +1,4 @@
-/* Détection pièces euros v9 — vision classique + calibration guidée par l'utilisateur.
+/* Détection pièces euros v9.2 — vision classique + calibration guidée par l'utilisateur.
    Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
    aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
    lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
@@ -645,19 +645,56 @@ function detect(data,w,h,options){
     method:best.method,rejected:best.rejected,minDiamPx:opts.minSize,maskRatio:Math.round(best.ratio*1000)/1000,
     scaleUsed:cls.scaleUsed,calibratedCount:cls.calibratedCount}};
 }
-/* Calibration : n'accepter qu'UNE pièce, grande (>=16 % du petit côté),
-   proche du centre. Sinon l'empreinte mémorise du bois et tout casse ensuite. */
+/* Calibration v9.2 : n'accepter qu'UNE pièce proche du centre, mais plus
+   petite (>=10,5 % du petit côté). Capture Mou 15h52 : à distance nette
+   20-25 cm la pièce ne remplit pas l'ancien cercle de 62 % ; rapprocher
+   rend l'image floue. L'app zoome numériquement le centre avant analyse,
+   donc une pièce nette plus petite donne une empreinte propre. */
 function validateCalibrationCoin(coins,w,h){
   if(!coins||!coins.length)return {ok:false,reason:'aucune',message:'Aucune pièce vue. Fond uni, pièce seule au centre, bonne lumière, bon objectif.'};
   const sorted=[...coins].sort((a,b)=>b.diamPx-a.diamPx),coin=sorted[0];
   if(sorted[1]&&sorted[1].diamPx>=coin.diamPx*0.5)
     return {ok:false,reason:'multiple',coin,message:`${coins.length} formes vues : pose UNE seule pièce, enlève les autres.`};
-  if(coin.diamPx<Math.min(w,h)*0.16)
-    return {ok:false,reason:'trop-petite',coin,message:'Pièce trop petite dans le cadre : rapproche le téléphone, elle doit remplir le cercle guide.'};
-  if(Math.abs(coin.x-0.5)>0.20||Math.abs(coin.y-0.5)>0.20)
-    return {ok:false,reason:'hors-centre',coin,message:'Pièce hors du centre : mets-la dans le cercle guide, au milieu.'};
+  if(coin.diamPx<Math.min(w,h)*0.105)
+    return {ok:false,reason:'trop-petite',coin,message:'Pièce vraiment trop petite : reste à 20–25 cm pour garder le net, centre-la dans le petit cercle. Ne rapproche pas si ça devient flou.'};
+  if(Math.abs(coin.x-0.5)>0.22||Math.abs(coin.y-0.5)>0.22)
+    return {ok:false,reason:'hors-centre',coin,message:'Pièce hors du centre : mets-la dans le petit cercle guide, au milieu, à 20–25 cm net.'};
   if(!coin.fingerprint)return {ok:false,reason:'empreinte',coin,message:'Empreinte impossible, réessaie.'};
   return {ok:true,coin};
+}
+
+/* v9.2 chercheur guidé calibrage : capture Mou 15h52, pièce bimétallique
+   pâle sur bois gris + gros reflet, la segmentation ne la voit pas du tout.
+   Mais l'utilisateur a dit la valeur et posé la pièce dans le petit cercle :
+   on scanne centre (±12 % du petit côté) et rayon (diamètre 15-40 % du
+   petit côté, distance nette 20-25 cm) en maximisant le contraste du bord
+   réel + métal intérieur. Le reflet hors centre est hors zone de scan. */
+function findGuideCoin(data,w,h){
+  const bg=borderBackground(data,w,h),minSide=Math.min(w,h);
+  const blurred=boxBlur(data,w,h,1);
+  let best=null;
+  for(let rf=0.075;rf<=0.201;rf+=0.0125){
+    const radius=rf*minSide;
+    for(let dy=-0.12;dy<=0.121;dy+=0.03)
+    for(let dx=-0.12;dx<=0.121;dx+=0.03){
+      const cx=w/2+dx*minSide,cy=h/2+dy*minSide;
+      if(cx-radius<2||cy-radius<2||cx+radius>=w-2||cy+radius>=h-2)continue;
+      const score=edgeContrast(blurred,w,h,cx,cy,radius)
+        +Math.max(interiorGold(blurred,w,h,cx,cy,radius),0)*0.35
+        -Math.hypot(dx,dy)*minSide*0.10-Math.abs(rf-0.155)*minSide*0.06;
+      if(!best||score>best.score)best={cx,cy,radius,score};
+    }
+  }
+  if(!best)return null;
+  const fp=fingerprintDisc(data,w,h,best.cx,best.cy,best.radius,bg);
+  if(!fp)return null;
+  const mean=[0,1,2].map(i=>Math.round(
+    (fp.innerRGB[i]+fp.outerRGB[i])/2));
+  return {v:0,x:best.cx/w,y:best.cy/h,r:best.radius/w,
+    diamPx:Math.round(best.radius*2),diamCorr:Math.round(best.radius*2),
+    family:familyFromFingerprint(fp,mean),fingerprint:fp,
+    source:'camera',confidence:Math.min(0.85,Math.max(0.35,best.score/70)),
+    guideScore:Math.round(best.score*10)/10,matchedBy:'guide-calibrage'};
 }
 /* Zone réellement affichée d'une image/vidéo en object-fit:contain dans la
    scène. Capture Mou 13h48 : vidéo portrait 1440x1920 dans scène 4/3,
@@ -668,7 +705,8 @@ function containRect(stageW,stageH,srcW,srcH){
   const w=srcW*scale,h=srcH*scale;
   return {x:(stageW-w)/2,y:(stageH-h)/2,w,h,scale};
 }
-const api={DENOMS,detect,classifyFamily,familyFromFingerprint,fingerprintDisc,classifyCoins,classifyRelative,classifyBi,fpDistance,validateCalibrationCoin,containRect};
+const CALIB_MIN_RATIO=0.105,CALIB_GUIDE_RATIO=0.38;
+const api={DENOMS,CALIB_MIN_RATIO,CALIB_GUIDE_RATIO,detect,classifyFamily,familyFromFingerprint,fingerprintDisc,classifyCoins,classifyRelative,classifyBi,fpDistance,validateCalibrationCoin,findGuideCoin,containRect};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.CoinDetect=api;
 })(typeof window!=='undefined'?window:globalThis);
