@@ -7,15 +7,46 @@
 <title>Caisse Pièces — compter le rendu</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=9.1">
 </head>
 <body>
 <header>
-  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v9</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
+  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v9.1</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
   <button id="installBtn" class="ghost" hidden>Installer</button>
 </header>
 
 <main>
+<div id="calibOnboarding" class="onboarding" hidden role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+  <div class="onboardingCard">
+    <div id="onboardingMain">
+      <h2 id="onboardingTitle">🎯 Calibrage avant de commencer</h2>
+      <p>Pour reconnaître <b>tes</b> pièces sur <b>ton</b> comptoir, calibre-les une fois : une seule pièce à la fois, grande au centre de la caméra, même fond et même distance qu’à la caisse.</p>
+      <div class="onboardingProgress" aria-label="Progression du calibrage">
+        <strong id="onboardingCount">0/8 calibrées</strong>
+        <div class="progressTrack"><div id="onboardingBar"></div></div>
+      </div>
+      <div id="onboardingSteps" class="onboardingSteps"></div>
+      <p id="onboardingNext" class="hint"></p>
+      <div class="row wrap onboardingActions">
+        <button id="onboardingStart" class="primary" type="button">📷 Commencer le calibrage</button>
+        <button id="onboardingSkip" type="button">Passer pour l’instant</button>
+      </div>
+    </div>
+    <div id="onboardingWarn" hidden>
+      <h2>⚠️ Utiliser sans calibrage ?</h2>
+      <p>Sans calibrage, l’app <b>devine</b> les valeurs par couleur et taille. Les pièces dorées 10 c, 20 c et 50 c se ressemblent : la somme peut être fausse. Vérifie toujours avant de donner l’argent.</p>
+      <p>Tu pourras reprendre le calibrage plus tard avec le bandeau affiché en haut de l’app.</p>
+      <div class="row wrap onboardingActions">
+        <button id="onboardingBack" class="primary" type="button">🎯 Revenir au calibrage</button>
+        <button id="onboardingSkipConfirm" type="button">Je comprends, utiliser sans calibrage</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="calibBanner" class="calibBanner" hidden>
+  <span id="calibBannerText">⚠️ Calibrage incomplet</span>
+  <button id="calibBannerBtn" type="button">🎯 Reprendre le calibrage</button>
+</div>
 <div id="updateBanner" class="updateBanner" hidden>⚠️ Nouvelle version disponible. <button id="updateBtn" type="button">Mettre à jour maintenant</button></div>
 <section class="card">
   <h2>📖 Comment utiliser (1 minute)</h2>
@@ -116,8 +147,8 @@
   <button id="datasetBtn">⬇ Télécharger cet exemple</button>
 </section>
 </main>
-<footer>Caisse Pièces <b id="footerVersion">v9</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
+<footer>Caisse Pièces <b id="footerVersion">v9.1</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-<script src="detection.js?v=9"></script><script src="model.js?v=9"></script><script src="app.js?v=9"></script>
+<script src="detection.js?v=9.1"></script><script src="model.js?v=9.1"></script><script src="app.js?v=9.1"></script>
 </body>
 </html>

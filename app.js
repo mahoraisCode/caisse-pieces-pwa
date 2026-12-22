@@ -1,11 +1,11 @@
 const $=id=>document.getElementById(id);
-const APP_VERSION='v9';
+const APP_VERSION='v9.1';
 let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
 let partialCoins=[]; // pièces coupées au bord : signalées, NON comptées (v9)
 let stream=null,lastFrame=null,deferredInstall=null,lastMask=null,lastDebug=null,autoTimer=null;
-let facing='environment',calibTarget=null;
+let facing='environment',calibTarget=null,calibGuided=false;
 const CALIB_KEY='caisseCalibrationV1',CAM_KEY='caisseCameraId';
 let calibration={};
 try{calibration=JSON.parse(localStorage.getItem(CALIB_KEY)||'{}');}catch(e){calibration={};}
@@ -314,7 +314,21 @@ $('calibCapture').onclick=()=>{
     'Refais pile/face si tu veux, ou Pièce suivante.';
   $('calibInstruction').className='verdict ok';
   $('calibInstruction').textContent=`${d.label} calibrée ✓ — ${calibratedCount()}/8 pièces connues.`;
-  renderCalibration();render();
+  renderCalibration();render();updateCalibOnboarding();
+  if(calibGuided){
+    if(calibratedCount()===8){
+      calibGuided=false;
+      $('calibInstruction').className='verdict ok';
+      $('calibInstruction').textContent='🎉 Calibrage terminé : 8/8. Pose maintenant les pièces du rendu et Compter.';
+      document.querySelector('.cameraCard')?.scrollIntoView({behavior:'smooth',block:'start'});
+    }else{
+      const next=DENOMS.find(d=>!calibration[d.v]?.samples?.length);
+      if(next){calibTarget=next.v;$('calibCapture').disabled=false;
+        $('calibInstruction').className='verdict wait';
+        $('calibInstruction').textContent=`✓ ${calibratedCount()}/8 — maintenant UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide, puis Capturer.`;
+        renderCalibration();}
+    }
+  }
 };
 $('calibNext').onclick=()=>{
   const next=DENOMS.find(d=>!calibration[d.v]?.samples?.length)||DENOMS[0];
@@ -329,7 +343,7 @@ $('calibReset').onclick=()=>{
   if(!confirm('Effacer toute la calibration mémorisée sur ce téléphone ?'))return;
   calibration={};saveCalibration();calibTarget=null;$('calibCapture').disabled=true;
   $('calibStatus').textContent='Calibration effacée. L’app devine par famille + taille.';
-  renderCalibration();
+  renderCalibration();updateCalibOnboarding(true);
 };
 renderCalibration();
 if(calibratedCount())$('calibStatus').textContent=
@@ -421,7 +435,7 @@ $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
    unique quand le nouveau SW prend la main. Fini l'ancienne version servie
    en silence depuis le cache (capture 13h48). */
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=9',{updateViaCache:'none'})
+  navigator.serviceWorker.register('sw.js?v=9.1',{updateViaCache:'none'})
     .then(reg=>reg.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
     try{
@@ -445,4 +459,69 @@ $('updateBtn').onclick=async()=>{
   }catch(e){}
   location.reload();
 };
+
+/* v9.1 — onboarding calibrage dès l’arrivée (demande Mou).
+   Calibration incomplète (<8/8) : écran bloquant au chargement, choix
+   explicite calibrer ou passer (avec avertissement). Passer ne bloque
+   pas définitivement : bandeau « Reprendre » permanent, et la demande
+   revient à la prochaine ouverture tant que ce n’est pas 8/8.
+   Calibration complète reconnue : aucun écran, usage direct. */
+function nextCalibDenom(){return DENOMS.find(d=>!calibration[d.v]?.samples?.length)||null;}
+function updateCalibOnboarding(showOverlay=false){
+  const n=calibratedCount(),next=nextCalibDenom();
+  $('onboardingCount').textContent=`${n}/8 calibrées`;
+  $('onboardingBar').style.width=(n/8*100)+'%';
+  $('onboardingSteps').innerHTML=DENOMS.map(d=>{
+    const done=!!calibration[d.v]?.samples?.length;
+    const cur=next&&d.v===next.v;
+    return `<div class="onboardingStep${done?' done':''}${cur?' current':''}">${d.label}<small>${done?'✓ fait':cur?'à faire maintenant':'à faire'}</small></div>`;
+  }).join('');
+  $('onboardingNext').textContent=n===0
+    ?'8 pièces, environ 2 minutes. Commence par la pièce de '+(next?next.label:'')+'.'
+    :n<8?`Calibration retrouvée : ${n}/8. Il reste ${8-n} pièce(s), prochaine : ${next.label}.`
+    :'Calibration complète : 8/8 🎉';
+  $('onboardingStart').textContent=n===0?'📷 Commencer le calibrage':'📷 Reprendre le calibrage ('+n+'/8)';
+  const incomplete=n<8;
+  $('calibBanner').hidden=!incomplete||!$('calibOnboarding').hidden;
+  if(incomplete)$('calibBannerText').textContent=
+    `⚠️ Calibrage incomplet : ${n}/8 — valeurs devinées, vérifie avant de donner.`;
+  if(showOverlay&&incomplete){
+    $('onboardingMain').hidden=false;$('onboardingWarn').hidden=true;
+    $('calibOnboarding').hidden=false;$('calibBanner').hidden=true;
+    document.body.style.overflow='hidden';
+    setTimeout(()=>$('onboardingStart').focus(),50);
+  }
+  if(!incomplete){
+    $('calibOnboarding').hidden=true;$('calibBanner').hidden=true;
+    document.body.style.overflow='';
+  }
+}
+async function startGuidedCalibration(){
+  calibGuided=true;
+  $('calibOnboarding').hidden=true;document.body.style.overflow='';
+  updateCalibOnboarding();
+  const next=nextCalibDenom();
+  if(next){calibTarget=next.v;$('calibCapture').disabled=false;
+    $('calibInstruction').className='verdict wait';
+    $('calibInstruction').textContent=`Pose UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer. (${calibratedCount()}/8)`;}
+  renderCalibration();
+  if(!stream)await startCamera();
+  $('calibCard').scrollIntoView({behavior:'smooth',block:'start'});
+}
+$('onboardingStart').onclick=startGuidedCalibration;
+$('calibBannerBtn').onclick=startGuidedCalibration;
+$('onboardingSkip').onclick=()=>{
+  $('onboardingMain').hidden=true;$('onboardingWarn').hidden=false;
+  setTimeout(()=>$('onboardingBack').focus(),50);
+};
+$('onboardingBack').onclick=()=>{
+  $('onboardingWarn').hidden=true;$('onboardingMain').hidden=false;
+  setTimeout(()=>$('onboardingStart').focus(),50);
+};
+$('onboardingSkipConfirm').onclick=()=>{
+  calibGuided=false;
+  $('calibOnboarding').hidden=true;document.body.style.overflow='';
+  updateCalibOnboarding();
+};
+updateCalibOnboarding(true);
 render();

@@ -2,6 +2,24 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v9.1 — calibrage demandé dès l’arrivée (demande Mou, 22 déc. 2026)
+
+Dès l’ouverture, si le calibrage est incomplet (< 8/8), un écran
+« 🎯 Calibrage avant de commencer » s’affiche avant l’utilisation :
+progression x/8, les 8 valeurs (✓ fait / à faire, prochaine surlignée),
+bouton « Commencer / Reprendre le calibrage » qui ouvre la caméra,
+sélectionne la prochaine pièce manquante et guide capture après capture
+(avance automatique à la pièce suivante, message 8/8 à la fin).
+
+« Passer pour l’instant » demande une confirmation explicite avec
+avertissement (sans calibrage, valeurs devinées, 10/20/50 c confondues
+possibles, vérifier avant de donner). Après avoir passé : bandeau
+permanent « ⚠️ Calibrage incomplet x/8 » avec bouton « Reprendre le
+calibrage », et la demande revient à la prochaine ouverture tant que
+ce n’est pas 8/8 — jamais bloqué définitivement. Calibration complète
+8/8 reconnue : aucun écran, usage direct. Effacer la calibration
+réaffiche la demande. Badge **v9.1**.
+
 ## v9 — bimétallique 1 €, pièce au bord (capture Mou 15h16, 22 déc. 2026)
 
 Capture : 1 € bimétallique lue 50 c, trois 50 c lues 50 c, pièce coupée

@@ -78,3 +78,25 @@ header{flex-wrap:wrap}
 details input[type=range]{width:100%}
 select{max-width:100%}
 .hint,footer{overflow-wrap:break-word}
+
+/* v9.1 — onboarding calibrage dès l’arrivée */
+.onboarding{position:fixed;inset:0;z-index:50;background:#0b3d2ee8;display:grid;place-items:center;padding:14px;overflow-y:auto}
+.onboarding[hidden]{display:none}
+.onboardingCard{background:white;border-radius:20px;padding:20px;width:min(560px,100%);max-height:calc(100dvh - 28px);overflow-y:auto;box-shadow:0 18px 50px #0008}
+.onboardingCard h2{font-size:clamp(22px,6vw,30px);line-height:1.2}
+.onboardingCard p{line-height:1.55;font-size:17px}
+.onboardingProgress{display:grid;gap:8px;margin:16px 0}
+.onboardingProgress strong{font-size:22px}
+.progressTrack{height:14px;background:#dcebe2;border-radius:999px;overflow:hidden}
+#onboardingBar{height:100%;width:0;background:#0b7a4b;border-radius:999px;transition:width .3s}
+.onboardingSteps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
+.onboardingStep{border:2px solid #cbd8d1;border-radius:14px;padding:10px 4px;text-align:center;font-weight:850;background:#f2f7f4}
+.onboardingStep small{display:block;font-size:12px;margin-top:3px;color:#52665c}
+.onboardingStep.done{border-color:#0b7a4b;background:#c9f2d8}
+.onboardingStep.current{outline:3px solid #ffb020;outline-offset:1px;background:#fff4cc}
+.onboardingActions{margin-top:18px}
+.onboardingActions button{flex:1 1 210px;min-height:54px}
+.calibBanner{background:#fff4cc;border:2px solid #d8a928;border-radius:14px;padding:12px;font-weight:800;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.calibBanner[hidden]{display:none}
+.calibBanner span{flex:1 1 220px}
+@media(max-width:420px){.onboarding{padding:8px}.onboardingCard{padding:16px}.onboardingSteps{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.onboardingStep{font-size:15px;padding:8px 2px}}
