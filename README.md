@@ -2,6 +2,25 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v5 — testée sur photos réelles (22 déc. 2026)
+
+En ligne : https://mahoraiscode.github.io/caisse-pieces-pwa/
+
+Testée sur 3 photos réelles de Mou (bois veiné foncé, pièces petites dans le cadre, sans calibration) :
+
+- 50 + 20 + 10 c alignées qui se touchent → **80 c exact** (v4 disait 150 c).
+- 3 × 50 c séparées → **150 c exact**.
+- 20 c seule → comptée 50 c : une pièce dorée seule, sans calibration, est une devinette (confiance basse affichée). **Calibre-la** et elle sera reconnue.
+
+Corrections v5 : diamètre = grand axe (la perspective écrase la hauteur), valeurs par **tailles relatives** dans la scène quand l'échelle absolue est inconnue, correction perspective selon la position dans le cadre, plancher de taille abaissé, mode d'emploi intégré à l'app.
+
+### Comment utiliser
+
+1. Rapproche le téléphone (~20-25 cm) : pièces **grandes dans le cadre**, séparées, à plat, sans se toucher. Fond uni si possible, bois veiné toléré si pièces grandes.
+2. Première fois : **calibre** tes pièces (50/20/10 c, 1/2 € au minimum), une seule à la fois, grande au centre, même fond et même distance qu'à la caisse.
+3. Chaque client : prix + billet, pose les pièces du rendu, **Compter les pièces**. Vert = exact.
+4. Valeur fausse : touche le cercle pour corriger. Puis **Client suivant**.
+
 ## Lancer
 
 La caméra exige **HTTPS ou localhost**.

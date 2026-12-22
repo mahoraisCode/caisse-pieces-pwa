@@ -158,7 +158,7 @@ $('photoInput').onchange=e=>{
 function runDetect(canvas,useCalibration=true){
   const w=canvas.width,h=canvas.height,ctx=canvas.getContext('2d');
   const data=ctx.getImageData(0,0,w,h).data;
-  const pxPerMm=2.75*parseFloat($('distance').value)*(w/640);
+  const pxPerMm=2.45*parseFloat($('distance').value)*(Math.max(w,h)/640); // a priori d'échelle faible, les tailles relatives priment
   return CoinDetect.detect(data,w,h,{
     sensitivity:+$('sensitivity').value,minSize:+$('minSize').value,pxPerMm,
     calibration:useCalibration?calibration:null,scaleKnown:false});

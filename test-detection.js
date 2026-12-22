@@ -126,5 +126,25 @@ function woodScene(w,h,coins){
   if(!ok)fail++;
   console.log(`${ok?'OK  ':'FAIL'} validation calibration: bonne=${v1.ok} petite=${v2.reason} hors-centre=${v3.reason} multiple=${v4.reason}`);
 }
+
+/* Tailles relatives sans calibration (photos réelles Mou 22 déc. v5) :
+   échelle absolue inconnue/fausse, mais 50/20/10c se séparent par leurs
+   diamètres relatifs. Échelle réelle 2,0 px/mm, a priori faux 3,45. */
+{
+  const data=scene(W,H,BG,[{x:110,y:190,r:24,col:gold},{x:240,y:190,r:22,col:gold},{x:370,y:190,r:20,col:gold}],10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a);
+  const ok=JSON.stringify(got)==='[50,20,10]';
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} relatif 50+20+10c échelle inconnue: [${got}] diam [${found.map(c=>c.diamPx)}] somme ${found.reduce((s,c)=>s+c.v,0)}c`);
+}
+{
+  const data=scene(W,H,BG,[[110,110],[250,110],[180,260]].map(([x,y])=>({x,y,r:35,col:gold})),10);
+  const {coins:found}=detect(data,W,H,{sensitivity:55,minSize:14,pxPerMm:3.45});
+  const sum=found.reduce((s,c)=>s+c.v,0),ok=found.length===3&&sum===150;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} relatif 3x50c: ${found.length} pièce(s), somme ${sum}c`);
+}
+
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

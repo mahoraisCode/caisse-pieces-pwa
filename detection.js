@@ -1,4 +1,4 @@
-/* Détection pièces euros v4 — vision classique + calibration guidée par l'utilisateur.
+/* Détection pièces euros v5 — vision classique + calibration guidée par l'utilisateur.
    Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
    aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
    lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
@@ -158,16 +158,16 @@ function classifyCoins(coins,calibration,pxPerMm){
     for(const c of coins){
       let best=null;
       for(const d of calibrated)for(const s of cal[d.v].samples){
-        const dist=fpDistance(c.fingerprint,s,c.diamPx,null,null);
+        const dist=fpDistance(c.fingerprint,s,c.diamCorr||c.diamPx,null,null);
         if(!best||dist<best.dist)best={dist,d};}
-      if(best&&best.dist<0.55)ratios.push(c.diamPx/best.d.d);
+      if(best&&best.dist<0.55)ratios.push((c.diamCorr||c.diamPx)/best.d.d);
     }
     if(ratios.length)scale=median(ratios);
   }
   for(const c of coins){
     if(calibrated.length&&c.fingerprint){
       const perDenom=calibrated.map(d=>({d,dist:Math.min(...cal[d.v].samples.map(
-        s=>fpDistance(c.fingerprint,s,c.diamPx,scale,d.d)))}))
+        s=>fpDistance(c.fingerprint,s,c.diamCorr||c.diamPx,scale,d.d)))}))
         .sort((a,b)=>a.dist-b.dist);
       const best=perDenom[0],second=perDenom[1];
       // Calibration partielle : si la meilleure distance est mauvaise et que la
@@ -207,7 +207,13 @@ function components(data,mask,w,h,opts,bg){
         const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;
         const q=ny*w+nx;if(mask[q]&&!seen[q]){seen[q]=1;stack.push(q);}}
     }
-    const bw=maxx-minx+1,bh=maxy-miny+1,diam=(bw+bh)/2;
+    const bw=maxx-minx+1,bh=maxy-miny+1;
+    /* Diamètre = grand axe : téléphone incliné => pièce en ellipse, la
+       hauteur est écrasée par la perspective, la largeur reste vraie.
+       Photos Mou 22 déc. : 50/20/10c = 70/62/56 px de large, échelle
+       2,89/2,79/2,84 px/mm quasi parfaite ; en moyenne (bw+bh)/2 elle
+       variait de 13 % selon la position dans le cadre. */
+    const diam=Math.max(bw,bh);
     const aspect=bw/Math.max(bh,1),fill=area/(bw*bh);
     const touches=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
     if(diam<opts.minSize){rejected.small++;continue;}
@@ -225,9 +231,16 @@ function components(data,mask,w,h,opts,bg){
     const best=cand.reduce((a,d)=>Math.abs(d.d-mm)<Math.abs(a.d-mm)?d:a,cand[0]);
     const roundness=1-Math.abs(1-aspect);
     const cx=(minx+maxx)/2,cy=(miny+maxy)/2;
-    found.push({v:best.v,x:cx/w,y:cy/h,r:diam/2/w,
+    /* Correction perspective : téléphone incliné (pièce en ellipse,
+       bh/bw ~0,9 sur photos Mou) => une pièce en haut du cadre paraît
+       plus petite qu'en bas (3x50c mesurées 72/69/66 px selon y, lues
+       50+50+20). On ramène le diamètre à y=0,5 ; caméra à plat
+       (bh/bw=1) => aucune correction. */
+    const tiltK=bw>=bh?Math.min(0.9,Math.max(0,(1-bh/bw)*7)):0;
+    const diamCorr=Math.round(diam*Math.exp(-tiltK*(cy/h-0.5)));
+    found.push({v:best.v,x:cx/w,y:cy/h,r:diam/2/w,diamCorr,
       source:'camera',family,mm:Math.round(mm*10)/10,diamPx:Math.round(diam),
-      score:roundness*fill,fill:Math.round(fill*100)/100,circularity:Math.round(circularity*100)/100,edge:Math.round(edge),
+      score:roundness*fill,fill:Math.round(fill*100)/100,circularity:Math.round(circularity*100)/100,edge:Math.round(edge),bw,bh,
       fingerprint:pixels?fingerprint(data,w,pixels,cx,cy,diam/2,bg):null});
   }
   found.sort((a,b)=>b.r-a.r);
@@ -244,12 +257,56 @@ function components(data,mask,w,h,opts,bg){
   if(coins.length>14){rejected.incoherent+=coins.length-14;coins=coins.slice(0,14);}
   return {coins,rejected};
 }
+/* Sans calibration, l'échelle absolue (distance téléphone) est inconnue :
+   une 20c proche fait la taille d'une 50c loin. Mais les tailles RELATIVES
+   dans la scène sont fiables : 50/20/10c = 24,25/22,25/19,75 mm.
+   On cherche l'affectation de valeurs (par famille) qui explique le mieux
+   les diamètres mesurés, avec un faible a priori d'échelle (distance caisse
+   ~20-30 cm) et de fréquence au rendu (50c > 20c > 10c, 5c >> 2c/1c).
+   Photos Mou 22 déc. v4 : 50+20+10c comptées 50+50+50, 20c seule comptée
+   50c, car l'échelle absolue supposée était fausse en portrait. */
+const DENOM_PRIOR={gold:[0,0.003,0.006],bi:[0,0.003],copper:[0,0.02,0.04]};
+function classifyRelative(coins,pxPerMmPrior){
+  const groups={};
+  for(const c of coins)if(c.matchedBy==='famille+taille')(groups[c.family]=groups[c.family]||[]).push(c);
+  for(const [family,group] of Object.entries(groups)){
+    const denoms=DENOMS.filter(d=>d.family===family);
+    if(group.length>8)continue; // trop de combinaisons, garder l'absolu
+    let best=null;
+    const assign=new Array(group.length);
+    (function rec(i){
+      if(i===group.length){
+        const logs=group.map((c,j)=>Math.log((c.diamCorr||c.diamPx)/denoms[assign[j]].d));
+        const mean=logs.reduce((a,b)=>a+b,0)/logs.length;
+        const residual=logs.reduce((s,l)=>s+(l-mean)*(l-mean),0);
+        const scale=Math.exp(mean);
+        /* Pièce seule : aucun relatif, l'échelle supposée déciderait seule
+           et se trompe (20c seule lue 10c sur photo Mou). On affaiblit
+           l'échelle et on renforce la fréquence au rendu : sans calibration,
+           une pièce dorée seule est devinée 50c, confiance basse affichée. */
+        const single=group.length===1;
+        const score=residual
+          +(single?0.12:0.05)*Math.pow(Math.log(scale/Math.max(pxPerMmPrior,0.1)),2)
+          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:1),0);
+        if(!best||score<best.score)best={score,assign:[...assign],scale,residual};
+        return;
+      }
+      for(let a=0;a<denoms.length;a++){assign[i]=a;rec(i+1);}
+    })(0);
+    group.forEach((c,j)=>{
+      c.v=denoms[best.assign[j]].v;c.matchedBy='tailles relatives';
+      c.mm=Math.round((c.diamCorr||c.diamPx)/best.scale*10)/10;
+      c.confidence=group.length>1&&best.residual<0.01?0.6:0.4;
+    });
+  }
+  return coins;
+}
 function detect(data,w,h,options){
-  const opts=Object.assign({sensitivity:55,minSize:14,pxPerMm:2.75*(w/640)},options||{});
+  const opts=Object.assign({sensitivity:55,minSize:14,pxPerMm:2.45*(Math.max(w,h)/640)},options||{});
   /* Plancher relatif : une pièce de caisse cadrée normalement fait au moins
-     ~8,5 % du petit côté de l'image. En dessous, c'est de la texture.
+     ~7,2 % du petit côté de l'image. En dessous, c'est de la texture.
      Capture Mou : vraie pièce 158 px, faux positifs <= 38 px sur 505. */
-  opts.minSize=Math.max(opts.minSize,Math.round(Math.min(w,h)*0.085));
+  opts.minSize=Math.max(opts.minSize,Math.round(Math.min(w,h)*0.072));
   data=boxBlur(data,w,h,2);
   const bg=borderBackground(data,w,h);
   const hist=new Array(256).fill(0),lum=new Float32Array(w*h);
@@ -289,6 +346,7 @@ function detect(data,w,h,options){
   }
   if(!best)return {coins:[],mask:new Uint8Array(w*h),debug:{bg,thrOtsu,distThr,trials,method:'aucune',minDiamPx:opts.minSize}};
   const cls=classifyCoins(best.coins,opts.calibration,opts.scaleKnown?opts.pxPerMm:null);
+  classifyRelative(best.coins,opts.pxPerMm);
   return {coins:best.coins,mask:best.mask,debug:{bg,thrOtsu,distThr,trials,
     method:best.method,rejected:best.rejected,minDiamPx:opts.minSize,maskRatio:Math.round(best.ratio*1000)/1000,
     scaleUsed:cls.scaleUsed,calibratedCount:cls.calibratedCount}};
@@ -307,7 +365,7 @@ function validateCalibrationCoin(coins,w,h){
   if(!coin.fingerprint)return {ok:false,reason:'empreinte',coin,message:'Empreinte impossible, réessaie.'};
   return {ok:true,coin};
 }
-const api={DENOMS,detect,classifyFamily,classifyCoins,fpDistance,validateCalibrationCoin};
+const api={DENOMS,detect,classifyFamily,classifyCoins,classifyRelative,fpDistance,validateCalibrationCoin};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.CoinDetect=api;
 })(typeof window!=='undefined'?window:globalThis);

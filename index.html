@@ -16,6 +16,17 @@
 </header>
 
 <main>
+<section class="card">
+  <h2>📖 Comment utiliser (1 minute)</h2>
+  <ol class="hint" style="font-size:1rem;line-height:1.5;padding-left:1.2em">
+    <li><b>Rapproche le téléphone</b> : les pièces doivent être <b>grandes dans le cadre</b> (à ~20-25 cm), séparées, à plat, sans se toucher. Fond uni si possible ; bois veiné toléré si pièces grandes.</li>
+    <li><b>Première fois : calibre</b> tes pièces ci-dessous (50 c, 20 c, 10 c, 1 €, 2 € au minimum), une seule à la fois, grande au centre, même fond et même distance qu'à la caisse.</li>
+    <li>À chaque client : tape le prix et le billet, pose les pièces du rendu, <b>Compter les pièces</b>. Vert = exact, tu donnes. Sinon l'app dit ce qui manque.</li>
+    <li>Une valeur fausse ? <b>Touche le cercle</b> de la pièce pour la corriger. Une pièce dorée seule sans calibration est devinée : calibre-la.</li>
+    <li><b>Client suivant →</b> et on recommence.</li>
+  </ol>
+</section>
+
 <section class="card amounts">
   <label>Article / à payer (€)<input id="due" inputmode="decimal" type="number" step="0.01" min="0" value="3.00"></label>
   <label>Client donne (€)<input id="paid" inputmode="decimal" type="number" step="0.01" min="0" value="5.00"></label>
@@ -49,7 +60,7 @@
   <details>
     <summary>Réglages détection</summary>
     <label>Sensibilité <input id="sensitivity" type="range" min="20" max="90" value="55"></label>
-    <label>Taille min. pièce (plancher auto : 8,5 % du cadre) <input id="minSize" type="range" min="10" max="140" value="40"></label>
+    <label>Taille min. pièce (plancher auto : 7,2 % du cadre) <input id="minSize" type="range" min="10" max="140" value="30"></label>
     <label>Distance caméra
       <select id="distance"><option value="0.8">Proche</option><option value="1" selected>Normale ~25 cm</option><option value="1.25">Loin</option></select>
     </label>
