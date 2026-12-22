@@ -91,3 +91,29 @@ reflets, faces nationales variées => OCR navigateur lourd et faux).
   (19,75/22,25/24,25 mm) => même fond, même distance, même objectif
   qu'à la calibration. Tests synthétiques calibration 8/8 + scène mixte
   7 pièces exacte + 4×50 c = 2,00 € : `node test-detection.js`.
+
+## v4 — faux positifs bois veiné (capture réelle Mou, 22 déc. 2026)
+
+Capture Android réelle : 1 pièce de 50 c sur bois, l'app affichait des
+dizaines de « 1 € » minuscules sur la texture. Reproduit en local sur la
+zone caméra extraite de la capture : 35 pièces détectées, vraie pièce
+158 px, faux positifs ≤ 38 px. Causes : taille min absolue 18 px, et score
+de méthode en SOMME (inventer 35 pièces battait en trouver 1 vraie).
+
+Corrections :
+- diamètre minimum relatif : 8,5 % du petit côté de l'image (plancher auto,
+  le curseur ne peut plus descendre en dessous) ;
+- flou 3×3 ×2 + ouverture morphologique : casse les veines fines du bois ;
+- forme stricte : aspect 0,76–1,32, remplissage ≥ 0,56, circularité ≥ 0,52 ;
+- contraste de bord : anneau intérieur vs extérieur, rejet si < 18 ;
+- cohérence de taille : tout ce qui fait < 48 % de la plus grande pièce est
+  de la texture (pièces euros : ratio max 1,58) ; plafond 14 pièces ;
+- score de méthode en qualité MOYENNE, pénalité au-delà de 8 pièces ;
+- capture réduite à 900 px max (texture lissée, plus rapide) ;
+- calibration durcie : une seule pièce, grande (≥ 16 % du petit côté),
+  dans le cercle guide au centre, sinon rejet avec raison affichée
+  (trop petite / hors centre / multiple) — on ne mémorise plus le fond ;
+- responsive mobile : en-tête et somme ne débordent plus à droite.
+Résultat sur la capture Mou : exactement 1 pièce, 50 c. Tests ajoutés :
+bois veiné portrait 1×50 c, bois sans pièce = 0, bois 4×50 c = 2,00 €,
+validation calibration (bonne/petite/hors-centre/multiple).

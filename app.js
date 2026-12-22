@@ -136,7 +136,7 @@ $('torchBtn').onclick=async()=>{
 };
 
 function captureCanvas(source,w,h){
-  const scale=Math.min(1,1024/w),c=document.createElement('canvas');
+  const scale=Math.min(1,900/Math.max(w,h)),c=document.createElement('canvas'); // downscale: casse la texture bois, plus rapide
   c.width=Math.round(w*scale);c.height=Math.round(h*scale);
   c.getContext('2d').drawImage(source,0,0,c.width,c.height);return c;
 }
@@ -169,7 +169,7 @@ function detectCoins(canvas){
   $('debugInfo').textContent=
     `Méthode ${res.debug.method} · fond rgb(${res.debug.bg.join(',')}) · `+
     `${coins.length} pièce(s) · calibration ${res.debug.calibratedCount||0}/8 · `+
-    `échelle ${res.debug.scaleUsed||'?'} px/mm · masque ${Math.round((res.debug.maskRatio||0)*100)}% · `+
+    `échelle ${res.debug.scaleUsed||'?'} px/mm · diamètre min ${res.debug.minDiamPx||'?'}px · masque ${Math.round((res.debug.maskRatio||0)*100)}% · `+
     `essais: ${res.debug.trials.map(t=>`${t.name}:${t.coins}`).join(' ')}`;
   if(!coins.length&&!autoTimer)alert('Aucune pièce détectée. Fond uni (clair ou sombre), pièces séparées à plat, cadre rempli par les pièces, bonne lumière, bon objectif (pas grand-angle). Active « Voir le masque » dans Réglages, augmente la sensibilité, ou ajout manuel.');
   render();
@@ -178,6 +178,7 @@ function detectCoins(canvas){
 /* Calibration guidée : une pièce seule par capture, empreinte en localStorage. */
 function renderCalibration(){
   $('calibProgress').textContent=calibratedCount()+'/8 calibrées';
+  $('calibGuide').style.display=calibTarget?'grid':'none';
   $('calibCoins').innerHTML='';
   for(const d of DENOMS){
     const n=calibration[d.v]?.samples?.length||0;
@@ -186,7 +187,7 @@ function renderCalibration(){
     b.innerHTML=`${d.label}<small>${n?'✓ ×'+n:'à faire'}</small>`;
     b.onclick=()=>{calibTarget=d.v;$('calibCapture').disabled=false;
       $('calibInstruction').className='verdict wait';
-      $('calibInstruction').textContent=`Pose UNE pièce de ${d.label} seule au centre, à plat, puis Capturer.`;
+      $('calibInstruction').textContent=`Pose UNE pièce de ${d.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer.`;
       renderCalibration();};
     $('calibCoins').appendChild(b);
   }
@@ -201,12 +202,14 @@ $('calibCapture').onclick=()=>{
   lastFrame=canvas;
   const res=runDetect(canvas,false);
   lastMask={mask:res.mask,w:canvas.width,h:canvas.height};
-  if(!res.coins.length){
-    $('calibStatus').textContent='❌ Aucune pièce vue. Fond uni, pièce au centre qui remplit bien le cadre, bonne lumière, bon objectif. Active le masque debug si besoin.';
-    coins=[];render();return;
+  const check=CoinDetect.validateCalibrationCoin(res.coins,canvas.width,canvas.height);
+  if(!check.ok){
+    $('calibStatus').textContent='❌ '+check.message;
+    $('calibInstruction').className='verdict bad';
+    $('calibInstruction').textContent=check.message;
+    coins=check.coin?[check.coin]:[];render();return;
   }
-  const coin=res.coins.reduce((a,b)=>b.diamPx>a.diamPx?b:a);
-  if(!coin.fingerprint){$('calibStatus').textContent='❌ Empreinte impossible, réessaie.';return;}
+  const coin=check.coin;
   const entry=calibration[calibTarget]||{samples:[]};
   entry.samples.push(coin.fingerprint);
   if(entry.samples.length>6)entry.samples=entry.samples.slice(-6);
@@ -216,7 +219,6 @@ $('calibCapture').onclick=()=>{
   coins=[Object.assign({},coin,{v:calibTarget,confidence:1,matchedBy:'calibration'})];
   $('calibStatus').textContent=
     `✅ ${d.label} mémorisée (${entry.samples.length} capture(s), diamètre vu ${coin.diamPx}px). `+
-    (res.coins.length>1?`Attention : ${res.coins.length} formes vues, j’ai pris la plus grande. `:'')+
     'Refais pile/face si tu veux, ou Pièce suivante.';
   $('calibInstruction').className='verdict ok';
   $('calibInstruction').textContent=`${d.label} calibrée ✓ — ${calibratedCount()}/8 pièces connues.`;
@@ -228,7 +230,7 @@ $('calibNext').onclick=()=>{
   $('calibInstruction').className='verdict wait';
   $('calibInstruction').textContent=calibratedCount()===8
     ?'8/8 calibrées 🎉 Pose maintenant plusieurs pièces et Compter.'
-    :`Pose UNE pièce de ${next.label} seule au centre, à plat, puis Capturer.`;
+    :`Pose UNE pièce de ${next.label} seule, GRANDE, dans le cercle guide au centre, puis Capturer.`;
   renderCalibration();
 };
 $('calibReset').onclick=()=>{

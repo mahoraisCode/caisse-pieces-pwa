@@ -31,7 +31,8 @@
   <div class="stage">
     <video id="video" playsinline muted></video><img id="photoView" alt="Photo analysée" style="display:none">
     <canvas id="overlay"></canvas>
-    <div id="camPlaceholder">Pose les pièces séparées, à plat, sur un fond uni clair ou sombre.<br>Remplis le cadre, évite reflets et pièces qui se touchent.</div>
+    <div id="calibGuide" style="display:none"><span>Pièce seule, grande,<br>dans ce cercle</span></div>
+    <div id="camPlaceholder">Pose les pièces séparées, à plat, fond uni de préférence (bois veiné toléré si pièces grandes).<br>Remplis le cadre : pièces grandes = détection fiable. Évite reflets et pièces qui se touchent.</div>
   </div>
   <label>Appareil photo (Android : choisis l'objectif principal arrière, pas le grand-angle)
     <select id="cameraSelect"><option value="">Arrière par défaut</option></select>
@@ -48,7 +49,7 @@
   <details>
     <summary>Réglages détection</summary>
     <label>Sensibilité <input id="sensitivity" type="range" min="20" max="90" value="55"></label>
-    <label>Taille min. pièce <input id="minSize" type="range" min="10" max="90" value="18"></label>
+    <label>Taille min. pièce (plancher auto : 8,5 % du cadre) <input id="minSize" type="range" min="10" max="140" value="40"></label>
     <label>Distance caméra
       <select id="distance"><option value="0.8">Proche</option><option value="1" selected>Normale ~25 cm</option><option value="1.25">Loin</option></select>
     </label>
@@ -61,7 +62,7 @@
 <section class="card" id="calibCard">
   <div class="row between"><h2>🎯 Calibration de tes pièces</h2><span id="calibProgress" class="badge">0/8</span></div>
   <p class="hint">Le plus pertinent, pas l'OCR (chiffres en relief, reflets, orientation aléatoire).
-  Pose <b>une seule pièce</b> au centre, même fond et même distance qu'à la caisse, touche sa valeur, puis « Capturer ».
+  Pose <b>une seule pièce, grande, dans le cercle guide</b> au centre de la caméra, même fond et même distance qu'à la caisse, touche sa valeur, puis « Capturer ». Trop petite, hors centre ou plusieurs pièces = rejetée, pour ne pas mémoriser le fond.
   L'app mémorise son empreinte couleur/taille sur <b>ton</b> téléphone. 2 ou 3 captures par pièce (pile/face) = mieux.
   Sans calibration, l'app devine par famille de couleur + taille.</p>
   <div id="calibCoins" class="coins"></div>

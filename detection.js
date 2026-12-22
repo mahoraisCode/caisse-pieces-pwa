@@ -1,4 +1,4 @@
-/* Détection pièces euros v3 — vision classique + calibration guidée par l'utilisateur.
+/* Détection pièces euros v4 — vision classique + calibration guidée par l'utilisateur.
    Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
    aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
    lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
@@ -63,6 +63,39 @@ function classifyFamily(r,g,b){
 }
 const chroma=(r,g,b)=>{const s=Math.max(r+g+b,1);return [r/s,g/s,b/s];};
 const lumOf=(r,g,b)=>.299*r+.587*g+.114*b;
+/* Flou 3x3 (2 passes) : casse les veines fines du bois avant seuillage.
+   Sans lui, chaque veine claire devient une « pièce » minuscule (test Mou
+   22 déc. : 35 faux positifs 1 € sur bois veiné, 1 vraie pièce de 50 c). */
+function boxBlur(data,w,h,passes){
+  let src=new Uint8ClampedArray(data);
+  for(let pass=0;pass<passes;pass++){
+    const tmp=new Uint8ClampedArray(src),out=new Uint8ClampedArray(src);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;
+      const xl=Math.max(x-1,0)*4,xr=Math.min(x+1,w-1)*4,yi=y*w*4;
+      for(let c=0;c<3;c++)tmp[i+c]=(src[yi+xl+c]+2*src[i+c]+src[yi+xr+c])/4;}
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;
+      const yu=Math.max(y-1,0)*w*4,yd=Math.min(y+1,h-1)*w*4,xi=x*4;
+      for(let c=0;c<3;c++)out[i+c]=(tmp[yu+xi+c]+2*tmp[i+c]+tmp[yd+xi+c])/4;}
+    src=out;
+  }
+  return src;
+}
+/* Contraste de bord : couleur médiane anneau intérieur (0,88R) vs anneau
+   extérieur (1,18R). Une vraie pièce tranche sur le fond ; un bout de veine
+   de bois a presque la même couleur dedans et dehors. */
+function edgeContrast(data,w,h,cx,cy,radius){
+  const inn=[[],[],[]],out=[[],[],[]];
+  for(let a=0;a<72;a++){
+    const t=a/72*Math.PI*2,cos=Math.cos(t),sin=Math.sin(t);
+    const xi=Math.round(cx+cos*radius*0.88),yi=Math.round(cy+sin*radius*0.88);
+    const xo=Math.round(cx+cos*radius*1.18),yo=Math.round(cy+sin*radius*1.18);
+    if(xi>=0&&yi>=0&&xi<w&&yi<h){const i=(yi*w+xi)*4;inn[0].push(data[i]);inn[1].push(data[i+1]);inn[2].push(data[i+2]);}
+    if(xo>=0&&yo>=0&&xo<w&&yo<h){const i=(yo*w+xo)*4;out[0].push(data[i]);out[1].push(data[i+1]);out[2].push(data[i+2]);}
+  }
+  if(inn[0].length<20||out[0].length<20)return 0;
+  const mi=inn.map(median),mo=out.map(median);
+  return Math.hypot(mi[0]-mo[0],mi[1]-mo[1],mi[2]-mo[2]);
+}
 
 /* Empreinte d'une pièce : indépendante de la distance sauf diamRatio (faible poids).
    inner = centre (r<0,45R), outer = anneau (0,68R<r<0,95R) : sépare 1€/2€
@@ -156,15 +189,16 @@ function classifyCoins(coins,calibration,pxPerMm){
 }
 
 function components(data,mask,w,h,opts,bg){
-  const seen=new Uint8Array(w*h),found=[],rejected={small:0,big:0,shape:0,border:0};
+  const seen=new Uint8Array(w*h),found=[],rejected={small:0,big:0,shape:0,border:0,edge:0,incoherent:0};
   const stack=[];
   for(let start=0;start<w*h;start++){
     if(!mask[start]||seen[start])continue;
-    let area=0,minx=w,maxx=0,miny=h,maxy=0,sr=0,sg=0,sb=0,ns=0;
+    let area=0,perim=0,minx=w,maxx=0,miny=h,maxy=0,sr=0,sg=0,sb=0,ns=0;
     let pixels=[];
     stack.length=0;stack.push(start);seen[start]=1;
     while(stack.length){
       const p=stack.pop(),x=p%w,y=(p/w)|0;area++;
+      if(!x||!y||x===w-1||y===h-1||!mask[p-1]||!mask[p+1]||!mask[p-w]||!mask[p+w])perim++;
       if(pixels){pixels.push(p);if(pixels.length>220000)pixels=null;}
       if(x<minx)minx=x;if(x>maxx)maxx=x;if(y<miny)miny=y;if(y>maxy)maxy=y;
       if((p&3)===0){const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
@@ -178,8 +212,12 @@ function components(data,mask,w,h,opts,bg){
     const touches=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
     if(diam<opts.minSize){rejected.small++;continue;}
     if(diam>Math.min(w,h)*0.78){rejected.big++;continue;}
-    if(aspect<0.58||aspect>1.72||fill<0.38){rejected.shape++;continue;}
-    if(touches&&fill<0.55){rejected.border++;continue;}
+    const circularity=perim?4*Math.PI*area/(perim*perim):0;
+    if(aspect<0.76||aspect>1.32||fill<0.56||circularity<0.52){rejected.shape++;continue;}
+    if(touches&&fill<0.62){rejected.border++;continue;}
+    const cx0=(minx+maxx)/2,cy0=(miny+maxy)/2;
+    const edge=edgeContrast(data,w,h,cx0,cy0,diam/2);
+    if(edge<18){rejected.edge++;continue;}
     const r=ns?sr/ns:128,g=ns?sg/ns:128,b=ns?sb/ns:128;
     const family=classifyFamily(r,g,b);
     const mm=diam/Math.max(opts.pxPerMm,0.1);
@@ -189,16 +227,30 @@ function components(data,mask,w,h,opts,bg){
     const cx=(minx+maxx)/2,cy=(miny+maxy)/2;
     found.push({v:best.v,x:cx/w,y:cy/h,r:diam/2/w,
       source:'camera',family,mm:Math.round(mm*10)/10,diamPx:Math.round(diam),
-      score:roundness*fill,fill:Math.round(fill*100)/100,
+      score:roundness*fill,fill:Math.round(fill*100)/100,circularity:Math.round(circularity*100)/100,edge:Math.round(edge),
       fingerprint:pixels?fingerprint(data,w,pixels,cx,cy,diam/2,bg):null});
   }
   found.sort((a,b)=>b.r-a.r);
-  const coins=found.filter((c,i)=>!found.slice(0,i).some(o=>
+  let coins=found.filter((c,i)=>!found.slice(0,i).some(o=>
     Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65));
+  /* Cohérence de taille : pièces euros 16,25 à 25,75 mm, ratio max 1,58.
+     Tout ce qui fait moins de la moitié de la plus grande « pièce » est de la
+     texture (bois, ombre, reflet), pas une pièce. */
+  if(coins.length>1){
+    const biggest=coins[0].diamPx;
+    const kept=coins.filter(c=>c.diamPx>=biggest*0.48);
+    rejected.incoherent+=coins.length-kept.length;coins=kept;
+  }
+  if(coins.length>14){rejected.incoherent+=coins.length-14;coins=coins.slice(0,14);}
   return {coins,rejected};
 }
 function detect(data,w,h,options){
   const opts=Object.assign({sensitivity:55,minSize:14,pxPerMm:2.75*(w/640)},options||{});
+  /* Plancher relatif : une pièce de caisse cadrée normalement fait au moins
+     ~8,5 % du petit côté de l'image. En dessous, c'est de la texture.
+     Capture Mou : vraie pièce 158 px, faux positifs <= 38 px sur 505. */
+  opts.minSize=Math.max(opts.minSize,Math.round(Math.min(w,h)*0.085));
+  data=boxBlur(data,w,h,2);
   const bg=borderBackground(data,w,h);
   const hist=new Array(256).fill(0),lum=new Float32Array(w*h);
   for(let p=0;p<w*h;p++){const i=p*4;lum[p]=lumOf(data[i],data[i+1],data[i+2]);hist[Math.round(lum[p])]++;}
@@ -219,9 +271,14 @@ function detect(data,w,h,options){
     for(let p=0;p<w*h;p++)if(fn(p)){mask[p]=1;count++;}
     const ratio=count/(w*h);
     if(ratio<0.001||ratio>0.72){trials.push({name,ratio:Math.round(ratio*1000)/1000,coins:0,skipped:'masque implausible'});continue;}
-    mask=fillHoles(erode(dilate(dilate(mask,w,h),w,h),w,h),w,h);
+    mask=fillHoles(erode(dilate(dilate(erode(mask,w,h),w,h),w,h),w,h),w,h); // ouverture (veines fines) puis fermeture (reflets)
     const res=components(data,mask,w,h,opts,bg);
-    let score=res.coins.reduce((s,c)=>s+c.score,0)-res.coins.length*0.05;
+    /* Qualité MOYENNE, pas somme : sinon la méthode qui invente 35 pièces
+       de bois bat celle qui en trouve 1 vraie (bug v3, capture Mou). */
+    let score=res.coins.length
+      ?res.coins.reduce((s,c)=>s+c.score,0)/res.coins.length
+        +Math.min(res.coins.length,6)*0.03-Math.max(0,res.coins.length-8)*0.12-ratio*0.1
+      :-1;
     if(res.coins.length>1){ // diamètres pièces euros : ratio max 25,75/16,25 = 1,58
       const ds=res.coins.map(c=>c.diamPx),ratioD=Math.max(...ds)/Math.max(Math.min(...ds),1);
       if(ratioD>1.85)score-=(ratioD-1.85)*0.8;
@@ -230,13 +287,27 @@ function detect(data,w,h,options){
       score:Math.round(score*100)/100,rejected:res.rejected});
     if(res.coins.length&&(!best||score>best.score))best={coins:res.coins,mask,score,method:name,rejected:res.rejected,ratio};
   }
-  if(!best)return {coins:[],mask:new Uint8Array(w*h),debug:{bg,thrOtsu,distThr,trials,method:'aucune'}};
+  if(!best)return {coins:[],mask:new Uint8Array(w*h),debug:{bg,thrOtsu,distThr,trials,method:'aucune',minDiamPx:opts.minSize}};
   const cls=classifyCoins(best.coins,opts.calibration,opts.scaleKnown?opts.pxPerMm:null);
   return {coins:best.coins,mask:best.mask,debug:{bg,thrOtsu,distThr,trials,
-    method:best.method,rejected:best.rejected,maskRatio:Math.round(best.ratio*1000)/1000,
+    method:best.method,rejected:best.rejected,minDiamPx:opts.minSize,maskRatio:Math.round(best.ratio*1000)/1000,
     scaleUsed:cls.scaleUsed,calibratedCount:cls.calibratedCount}};
 }
-const api={DENOMS,detect,classifyFamily,classifyCoins,fpDistance};
+/* Calibration : n'accepter qu'UNE pièce, grande (>=16 % du petit côté),
+   proche du centre. Sinon l'empreinte mémorise du bois et tout casse ensuite. */
+function validateCalibrationCoin(coins,w,h){
+  if(!coins||!coins.length)return {ok:false,reason:'aucune',message:'Aucune pièce vue. Fond uni, pièce seule au centre, bonne lumière, bon objectif.'};
+  const sorted=[...coins].sort((a,b)=>b.diamPx-a.diamPx),coin=sorted[0];
+  if(sorted[1]&&sorted[1].diamPx>=coin.diamPx*0.5)
+    return {ok:false,reason:'multiple',coin,message:`${coins.length} formes vues : pose UNE seule pièce, enlève les autres.`};
+  if(coin.diamPx<Math.min(w,h)*0.16)
+    return {ok:false,reason:'trop-petite',coin,message:'Pièce trop petite dans le cadre : rapproche le téléphone, elle doit remplir le cercle guide.'};
+  if(Math.abs(coin.x-0.5)>0.20||Math.abs(coin.y-0.5)>0.20)
+    return {ok:false,reason:'hors-centre',coin,message:'Pièce hors du centre : mets-la dans le cercle guide, au milieu.'};
+  if(!coin.fingerprint)return {ok:false,reason:'empreinte',coin,message:'Empreinte impossible, réessaie.'};
+  return {ok:true,coin};
+}
+const api={DENOMS,detect,classifyFamily,classifyCoins,fpDistance,validateCalibrationCoin};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.CoinDetect=api;
 })(typeof window!=='undefined'?window:globalThis);

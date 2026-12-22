@@ -1,5 +1,5 @@
 // Tests synthétiques variés: node test-detection.js
-const {detect}=require('./detection.js');
+const {detect,validateCalibrationCoin}=require('./detection.js');
 function scene(w,h,bg,coins,noise){
   const data=new Uint8ClampedArray(w*h*4);let seed=42;
   const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;};
@@ -73,6 +73,58 @@ const mixed=[{v:200,x:90,y:90},{v:100,x:240,y:90},{v:50,x:390,y:90},
   const sum=found.reduce((s,c)=>s+c.v,0),ok=found.length===4&&sum===200;
   if(!ok)fail++;
   console.log(`${ok?'OK  ':'FAIL'} calibré 4x50c: ${found.length} pièce(s), somme ${sum}c`);
+}
+/* Bois veiné (régression capture Mou 22 déc. : 35 faux positifs 1 € sur
+   texture bois, 1 vraie pièce 50 c). Veines verticales ondulées + bruit. */
+function woodScene(w,h,coins){
+  const data=new Uint8ClampedArray(w*h*4);let seed=7;
+  const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;};
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const grain=Math.sin(x*0.55+Math.sin(y*0.02)*6)*16+Math.sin(x*0.13+y*0.011)*20
+      +Math.sin((x+y)*0.045)*10+(rnd()-.5)*22;
+    const i=(y*w+x)*4;
+    data[i]=112+grain;data[i+1]=84+grain*0.8;data[i+2]=62+grain*0.6;data[i+3]=255;}
+  for(const c of coins)for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const d=Math.hypot(x-c.x,y-c.y);if(d>c.r)continue;const i=(y*w+x)*4;
+    const shade=.85+.25*(1-d/c.r);
+    data[i]=205*shade;data[i+1]=165*shade;data[i+2]=55*shade;}
+  return data;
+}
+{
+  // portrait comme la capture Mou : 1 pièce 50 c grande sur bois veiné
+  const data=woodScene(505,660,[{x:200,y:375,r:78}]);
+  const {coins:found,debug}=detect(data,505,660,{sensitivity:55,minSize:18,pxPerMm:156/24.25});
+  const ok=found.length===1&&found[0].v===50;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} bois veiné portrait 1x50c: ${found.length} pièce(s) [${found.map(c=>c.v)}] méthode ${debug.method} minDiam ${debug.minDiamPx}px`);
+}
+{
+  const data=woodScene(505,660,[]);
+  const {coins:found}=detect(data,505,660,{sensitivity:55,minSize:18,pxPerMm:6.4});
+  const ok=found.length===0;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} bois veiné sans pièce: ${found.length} pièce(s) (0 attendu)`);
+}
+{
+  const data=woodScene(480,380,[[110,110],[250,110],[110,260],[250,260]].map(([x,y])=>({x,y,r:33})));
+  const {coins:found}=detect(data,480,380,{sensitivity:55,minSize:18,pxPerMm});
+  const sum=found.reduce((s,c)=>s+c.v,0),ok=found.length===4&&sum===200;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} bois veiné 4x50c: ${found.length} pièce(s), somme ${sum}c`);
+}
+/* Validation calibration : grande, au centre, seule — sinon rejet explicite. */
+{
+  const good=detect(scene(W,H,BG,[{x:240,y:190,...coinSpec[50]}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const v1=validateCalibrationCoin(good.coins,W,H);
+  const small=detect(scene(W,H,BG,[{x:240,y:190,r:20,col:gold}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const v2=validateCalibrationCoin(small.coins,W,H);
+  const off=detect(scene(W,H,BG,[{x:90,y:190,...coinSpec[50]}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const v3=validateCalibrationCoin(off.coins,W,H);
+  const multi=detect(scene(W,H,BG,[{x:150,y:190,...coinSpec[50]},{x:330,y:190,...coinSpec[50]}],10),W,H,{sensitivity:55,minSize:14,pxPerMm});
+  const v4=validateCalibrationCoin(multi.coins,W,H);
+  const ok=v1.ok&&!v2.ok&&v2.reason==='trop-petite'&&!v3.ok&&v3.reason==='hors-centre'&&!v4.ok&&v4.reason==='multiple';
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} validation calibration: bonne=${v1.ok} petite=${v2.reason} hors-centre=${v3.reason} multiple=${v4.reason}`);
 }
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');
 process.exit(fail?1:0);

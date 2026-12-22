@@ -28,3 +28,38 @@ details input[type=checkbox]{width:auto;transform:scale(1.5);margin-right:8px}
 .coin.selected{outline:4px solid #0b7a4b;outline-offset:2px}
 #calibCard .verdict{font-size:19px}
 .cameraCard>label{margin-bottom:10px}
+
+/* v4 — responsive mobile strict (capture Mou : en-tête/somme débordaient à droite) */
+html,body{max-width:100%;overflow-x:hidden}
+header{width:100%;min-width:0;gap:10px}
+header>div{min-width:0;flex:1 1 auto}
+h1{font-size:clamp(20px,6vw,26px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header p{font-size:clamp(13px,3.8vw,16px)}
+#installBtn{flex:0 0 auto}
+main{width:100%}
+.card{min-width:0}
+.amounts{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+label{min-width:0}
+input,select{min-width:0;max-width:100%}
+select{text-overflow:ellipsis}
+.bigline{flex-wrap:wrap;gap:6px 12px;min-width:0}
+.bigline strong{font-size:clamp(30px,10vw,42px);white-space:nowrap}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid3 strong{font-size:clamp(19px,6vw,27px);white-space:nowrap}
+.verdict{font-size:clamp(19px,5.6vw,24px);overflow-wrap:break-word}
+button,.fileBtn{max-width:100%;white-space:normal}
+.chip{max-width:100%}
+.stage{width:100%}
+.coins{grid-template-columns:repeat(4,minmax(0,1fr))}
+.coin{min-width:0;padding:4px}
+#calibGuide{position:absolute;inset:0;place-items:center;pointer-events:none;z-index:2}
+#calibGuide span{width:min(62%,300px);aspect-ratio:1;border:4px dashed #22ff88;border-radius:50%;
+  display:grid;place-items:center;text-align:center;color:#d8ffe9;font-weight:800;
+  text-shadow:0 1px 6px #000;background:#0002;padding:12%}
+@media(max-width:560px){
+  .amounts{grid-template-columns:minmax(0,1fr)}
+  .grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  header{padding:12px}
+  main{padding:10px}
+  .card{padding:14px}
+}
