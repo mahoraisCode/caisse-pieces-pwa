@@ -63,3 +63,18 @@ button,.fileBtn{max-width:100%;white-space:normal}
   main{padding:10px}
   .card{padding:14px}
 }
+
+/* v6 — version visible, scène au format vidéo (plus de bandes noires),
+   débordement droite verrouillé (capture Mou 13h48) */
+.versionBadge{font-size:14px;background:#22ff88;color:#0b3d2e;border-radius:999px;
+  padding:2px 10px;vertical-align:middle;font-weight:900;white-space:nowrap}
+.updateBanner{background:#fff4cc;border:2px solid #d8a928;border-radius:14px;
+  padding:12px;font-weight:750;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.updateBanner[hidden]{display:none}
+main{grid-template-columns:minmax(0,1fr)}
+header{flex-wrap:wrap}
+.stage{margin-inline:auto;max-width:100%;max-height:72vh}
+.row.wrap>button,.row.wrap>.fileBtn{flex:1 1 150px;text-align:center}
+details input[type=range]{width:100%}
+select{max-width:100%}
+.hint,footer{overflow-wrap:break-word}

@@ -2,6 +2,37 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v6 — cache, overlay portrait, pièces collées (capture Mou 13h48, 22 déc. 2026)
+
+Capture Android 13h48 : 50+20+10c grandes collées sur bois, app affichait
+des faux positifs 1 € minuscules dans les bandes noires, vraies pièces non
+cerclées, page débordant à droite. Trois causes :
+
+1. **Ancien cache servi en silence** : service worker cache-first, aucune
+   version visible dans l'UI. Les cercles minuscules (diamètre ~15 px)
+   violaient le plancher v5 (7,2 % du cadre) : c'était une vieille version.
+   v6 : badge **v6** visible en haut et en bas, SW **network-first**
+   (réseau d'abord, cache en secours hors ligne), `updateViaCache:'none'`,
+   rechargement unique à la prise de contrôle, contrôle `version.json`
+   avec bandeau « Mettre à jour », assets en `?v=6`, réglages migrés
+   (sensibilité/taille min réinitialisées, calibration conservée).
+2. **Overlay décalé** : vidéo portrait 1440x1920 dans scène 4/3 =
+   bandes noires, cercles dessinés sur toute la largeur. v6 : scène au
+   format réel de la vidéo/photo (portrait = scène portrait, plus de
+   bandes), coordonnées via `containRect` (zone affichée), clic inversé
+   dans la même zone, étiquettes clampées.
+3. **Pièces collées fusionnées** : 20+10c formaient une forme large
+   rejetée. v6 : coupe aux cols du profil colonnes/lignes, récursif ;
+   a priori d'échelle affaibli dès 2 pièces (les ratios priment).
+   Régression sur la zone caméra de la capture : **50+20+10 = 80c exact**
+   (diamètres 142/131/116 px). Défense en profondeur : filtre minuscules
+   aussi côté app, même avec un vieux `detection.js` en cache.
+
+**Vérifier la version sur le téléphone** : fermer complètement l'app
+(ou l'onglet), rouvrir le lien, le badge vert **v6** doit apparaître à
+côté du titre. Si ce n'est pas v6, tirer pour recharger / vider le cache
+du site. Ensuite retester 50+20+10c collées : attendu 3 cercles, 80c.
+
 ## v5 — testée sur photos réelles (22 déc. 2026)
 
 En ligne : https://mahoraiscode.github.io/caisse-pieces-pwa/

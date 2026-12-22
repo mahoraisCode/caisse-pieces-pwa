@@ -1,4 +1,4 @@
-/* Détection pièces euros v5 — vision classique + calibration guidée par l'utilisateur.
+/* Détection pièces euros v6 — vision classique + calibration guidée par l'utilisateur.
    Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
    aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
    lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
@@ -191,64 +191,94 @@ function classifyCoins(coins,calibration,pxPerMm){
 function components(data,mask,w,h,opts,bg){
   const seen=new Uint8Array(w*h),found=[],rejected={small:0,big:0,shape:0,border:0,edge:0,incoherent:0};
   const stack=[];
-  for(let start=0;start<w*h;start++){
-    if(!mask[start]||seen[start])continue;
-    let area=0,perim=0,minx=w,maxx=0,miny=h,maxy=0,sr=0,sg=0,sb=0,ns=0;
-    let pixels=[];
-    stack.length=0;stack.push(start);seen[start]=1;
-    while(stack.length){
-      const p=stack.pop(),x=p%w,y=(p/w)|0;area++;
-      if(!x||!y||x===w-1||y===h-1||!mask[p-1]||!mask[p+1]||!mask[p-w]||!mask[p+w])perim++;
-      if(pixels){pixels.push(p);if(pixels.length>220000)pixels=null;}
+  /* Pièces qui se touchent (capture Mou 13h48 : 50+20+10c grandes collées
+     sur bois) : le masque fusionne les voisines en une forme large rejetée
+     par la circularité, il ne restait que la 50c. On coupe aux « cols » du
+     profil colonnes/lignes : au contact de deux cercles, la matière
+     s'effondre. Récursif, chaque morceau est jugé comme une pièce normale. */
+  function splitPixels(pixels,minx,maxx,miny,maxy){
+    const bw=maxx-minx+1,bh=maxy-miny+1,horiz=bw>=bh;
+    const n=horiz?bw:bh,cross=horiz?bh:bw;
+    if(n<cross*1.28||n>cross*4.4||n<28)return null;
+    const profile=new Array(n).fill(0);
+    for(const p of pixels){const x=p%w,y=(p/w)|0;profile[horiz?x-minx:y-miny]++;}
+    const sm=profile.map((_,i)=>{let s2=0,c=0;
+      for(let k=-3;k<=3;k++){const j=i+k;if(j>=0&&j<n){s2+=profile[j];c++;}}return s2/c;});
+    let valley=-1,vv=Infinity;
+    for(let i=Math.floor(n*0.20);i<=Math.ceil(n*0.80);i++)
+      if(sm[i]<vv){vv=sm[i];valley=i;}
+    if(valley<0)return null;
+    const peakL=Math.max(...sm.slice(0,valley+1)),peakR=Math.max(...sm.slice(valley));
+    if(peakL<cross*0.70||peakR<cross*0.70)return null;
+    if(vv>Math.min(peakL,peakR)*0.68||vv>cross*0.82)return null;
+    const cut=horiz?minx+valley:miny+valley,left=[],right=[];
+    for(const p of pixels){const x=p%w,y=(p/w)|0;const c=horiz?x:y;
+      if(c<cut)left.push(p);else if(c>cut)right.push(p);}
+    if(left.length<pixels.length*0.16||right.length<pixels.length*0.16)return null;
+    return [left,right];
+  }
+  function evaluate(pixels,perimKnown,depth){
+    if(!pixels||!pixels.length)return;
+    let minx=w,maxx=0,miny=h,maxy=0,sr=0,sg=0,sb=0,ns=0;
+    for(const p of pixels){const x=p%w,y=(p/w)|0;
       if(x<minx)minx=x;if(x>maxx)maxx=x;if(y<miny)miny=y;if(y>maxy)maxy=y;
       if((p&3)===0){const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
-        if(!(r>242&&g>242&&b>242)){sr+=r;sg+=g;sb+=b;ns++;}}
-      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-        const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;
-        const q=ny*w+nx;if(mask[q]&&!seen[q]){seen[q]=1;stack.push(q);}}
-    }
-    const bw=maxx-minx+1,bh=maxy-miny+1;
+        if(!(r>242&&g>242&&b>242)){sr+=r;sg+=g;sb+=b;ns++;}}}
+    const area=pixels.length,bw=maxx-minx+1,bh=maxy-miny+1;
     /* Diamètre = grand axe : téléphone incliné => pièce en ellipse, la
-       hauteur est écrasée par la perspective, la largeur reste vraie.
-       Photos Mou 22 déc. : 50/20/10c = 70/62/56 px de large, échelle
-       2,89/2,79/2,84 px/mm quasi parfaite ; en moyenne (bw+bh)/2 elle
-       variait de 13 % selon la position dans le cadre. */
-    const diam=Math.max(bw,bh);
-    const aspect=bw/Math.max(bh,1),fill=area/(bw*bh);
+       hauteur est écrasée par la perspective, la largeur reste vraie. */
+    const diam=Math.max(bw,bh),aspect=bw/Math.max(bh,1),fill=area/(bw*bh);
+    if(diam<opts.minSize){rejected.small++;return;}
+    if(depth<3&&(aspect>1.30||aspect<0.77)&&fill>0.42){
+      const parts=splitPixels(pixels,minx,maxx,miny,maxy);
+      if(parts){for(const part of parts)evaluate(part,null,depth+1);return;}
+    }
+    if(diam>Math.min(w,h)*0.78){rejected.big++;return;}
+    const perim=perimKnown||Math.PI*diam*1.18;
+    const circularity=4*Math.PI*area/(perim*perim);
+    if(aspect<0.74||aspect>1.36||fill<0.54||circularity<0.50){rejected.shape++;return;}
     const touches=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
-    if(diam<opts.minSize){rejected.small++;continue;}
-    if(diam>Math.min(w,h)*0.78){rejected.big++;continue;}
-    const circularity=perim?4*Math.PI*area/(perim*perim):0;
-    if(aspect<0.76||aspect>1.32||fill<0.56||circularity<0.52){rejected.shape++;continue;}
-    if(touches&&fill<0.62){rejected.border++;continue;}
-    const cx0=(minx+maxx)/2,cy0=(miny+maxy)/2;
-    const edge=edgeContrast(data,w,h,cx0,cy0,diam/2);
-    if(edge<18){rejected.edge++;continue;}
+    if(touches&&fill<0.62){rejected.border++;return;}
+    const cx=(minx+maxx)/2,cy=(miny+maxy)/2;
+    const edge=edgeContrast(data,w,h,cx,cy,diam/2);
+    if(edge<18){rejected.edge++;return;}
     const r=ns?sr/ns:128,g=ns?sg/ns:128,b=ns?sb/ns:128;
     const family=classifyFamily(r,g,b);
     const mm=diam/Math.max(opts.pxPerMm,0.1);
     const cand=DENOMS.filter(d=>d.family===family);
     const best=cand.reduce((a,d)=>Math.abs(d.d-mm)<Math.abs(a.d-mm)?d:a,cand[0]);
     const roundness=1-Math.abs(1-aspect);
-    const cx=(minx+maxx)/2,cy=(miny+maxy)/2;
-    /* Correction perspective : téléphone incliné (pièce en ellipse,
-       bh/bw ~0,9 sur photos Mou) => une pièce en haut du cadre paraît
-       plus petite qu'en bas (3x50c mesurées 72/69/66 px selon y, lues
-       50+50+20). On ramène le diamètre à y=0,5 ; caméra à plat
-       (bh/bw=1) => aucune correction. */
+    /* Correction perspective : une pièce en haut du cadre paraît plus
+       petite qu'en bas si le téléphone est incliné (ellipse bh/bw<1). */
     const tiltK=bw>=bh?Math.min(0.9,Math.max(0,(1-bh/bw)*7)):0;
     const diamCorr=Math.round(diam*Math.exp(-tiltK*(cy/h-0.5)));
     found.push({v:best.v,x:cx/w,y:cy/h,r:diam/2/w,diamCorr,
       source:'camera',family,mm:Math.round(mm*10)/10,diamPx:Math.round(diam),
-      score:roundness*fill,fill:Math.round(fill*100)/100,circularity:Math.round(circularity*100)/100,edge:Math.round(edge),bw,bh,
-      fingerprint:pixels?fingerprint(data,w,pixels,cx,cy,diam/2,bg):null});
+      score:roundness*fill*(depth?0.97:1),fill:Math.round(fill*100)/100,
+      circularity:Math.round(circularity*100)/100,edge:Math.round(edge),bw,bh,
+      split:depth>0,
+      fingerprint:fingerprint(data,w,pixels,cx,cy,diam/2,bg)});
+  }
+  for(let start=0;start<w*h;start++){
+    if(!mask[start]||seen[start])continue;
+    let perim=0,pixels=[];
+    stack.length=0;stack.push(start);seen[start]=1;
+    while(stack.length){
+      const p=stack.pop(),x=p%w,y=(p/w)|0;
+      if(!x||!y||x===w-1||y===h-1||!mask[p-1]||!mask[p+1]||!mask[p-w]||!mask[p+w])perim++;
+      if(pixels){pixels.push(p);if(pixels.length>260000)pixels=null;}
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;
+        const q=ny*w+nx;if(mask[q]&&!seen[q]){seen[q]=1;stack.push(q);}}
+    }
+    if(pixels)evaluate(pixels,perim,0);else rejected.big++;
   }
   found.sort((a,b)=>b.r-a.r);
   let coins=found.filter((c,i)=>!found.slice(0,i).some(o=>
     Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65));
   /* Cohérence de taille : pièces euros 16,25 à 25,75 mm, ratio max 1,58.
-     Tout ce qui fait moins de la moitié de la plus grande « pièce » est de la
-     texture (bois, ombre, reflet), pas une pièce. */
+     Tout ce qui fait moins de la moitié de la plus grande « pièce » est de
+     la texture (bois, ombre, reflet), pas une pièce. */
   if(coins.length>1){
     const biggest=coins[0].diamPx;
     const kept=coins.filter(c=>c.diamPx>=biggest*0.48);
@@ -285,9 +315,13 @@ function classifyRelative(coins,pxPerMmPrior){
            l'échelle et on renforce la fréquence au rendu : sans calibration,
            une pièce dorée seule est devinée 50c, confiance basse affichée. */
         const single=group.length===1;
+        /* v6 : a priori d'échelle affaibli dès 2 pièces — capture Mou
+           13h48, pièces grandes (échelle réelle 5,9 px/mm, a priori 3,4) :
+           l'a priori battait les ratios exacts 142/131/116 px et lisait
+           50+50+20 au lieu de 50+20+10. Les ratios priment. */
         const score=residual
-          +(single?0.12:0.05)*Math.pow(Math.log(scale/Math.max(pxPerMmPrior,0.1)),2)
-          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:1),0);
+          +(single?0.12:0.015)*Math.pow(Math.log(scale/Math.max(pxPerMmPrior,0.1)),2)
+          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:0.5),0);
         if(!best||score<best.score)best={score,assign:[...assign],scale,residual};
         return;
       }
@@ -334,7 +368,7 @@ function detect(data,w,h,options){
        de bois bat celle qui en trouve 1 vraie (bug v3, capture Mou). */
     let score=res.coins.length
       ?res.coins.reduce((s,c)=>s+c.score,0)/res.coins.length
-        +Math.min(res.coins.length,6)*0.03-Math.max(0,res.coins.length-8)*0.12-ratio*0.1
+        +Math.min(res.coins.length,6)*0.05-Math.max(0,res.coins.length-8)*0.12-ratio*0.1
       :-1;
     if(res.coins.length>1){ // diamètres pièces euros : ratio max 25,75/16,25 = 1,58
       const ds=res.coins.map(c=>c.diamPx),ratioD=Math.max(...ds)/Math.max(Math.min(...ds),1);
@@ -365,7 +399,16 @@ function validateCalibrationCoin(coins,w,h){
   if(!coin.fingerprint)return {ok:false,reason:'empreinte',coin,message:'Empreinte impossible, réessaie.'};
   return {ok:true,coin};
 }
-const api={DENOMS,detect,classifyFamily,classifyCoins,classifyRelative,fpDistance,validateCalibrationCoin};
+/* Zone réellement affichée d'une image/vidéo en object-fit:contain dans la
+   scène. Capture Mou 13h48 : vidéo portrait 1440x1920 dans scène 4/3,
+   bandes noires latérales, mais l'overlay dessinait sur toute la largeur :
+   cercles décalés dans le noir, vraies pièces non cerclées. */
+function containRect(stageW,stageH,srcW,srcH){
+  const scale=Math.min(stageW/Math.max(srcW,1),stageH/Math.max(srcH,1));
+  const w=srcW*scale,h=srcH*scale;
+  return {x:(stageW-w)/2,y:(stageH-h)/2,w,h,scale};
+}
+const api={DENOMS,detect,classifyFamily,classifyCoins,classifyRelative,fpDistance,validateCalibrationCoin,containRect};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.CoinDetect=api;
 })(typeof window!=='undefined'?window:globalThis);

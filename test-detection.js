@@ -1,5 +1,5 @@
 // Tests synthétiques variés: node test-detection.js
-const {detect,validateCalibrationCoin}=require('./detection.js');
+const {detect,validateCalibrationCoin,containRect}=require('./detection.js');
 function scene(w,h,bg,coins,noise){
   const data=new Uint8ClampedArray(w*h*4);let seed=42;
   const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;};
@@ -144,6 +144,27 @@ function woodScene(w,h,coins){
   const sum=found.reduce((s,c)=>s+c.v,0),ok=found.length===3&&sum===150;
   if(!ok)fail++;
   console.log(`${ok?'OK  ':'FAIL'} relatif 3x50c: ${found.length} pièce(s), somme ${sum}c`);
+}
+
+/* v6 régression capture Mou 13h48 : 50+20+10c GRANDES, collées, portrait
+   bois veiné. Avant : 20+10 fusionnées rejetées, seule la 50c comptée,
+   et a priori d'échelle faux lisait 50+50+20. Attendu 3 pièces, 80c. */
+{
+  const data=woodScene(675,900,[{x:180,y:450,r:73},{x:320,y:450,r:67},{x:447,y:450,r:60}]);
+  const {coins:found,debug}=detect(data,675,900,{sensitivity:55,minSize:30,pxPerMm:3.44});
+  const got=found.map(c=>c.v).sort((a,b)=>b-a),sum=found.reduce((s,c)=>s+c.v,0);
+  const ok=JSON.stringify(got)==='[50,20,10]'&&sum===80;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v6 collées grandes 50+20+10c portrait bois: [${got}] diam [${found.map(c=>c.diamPx)}] somme ${sum}c méthode ${debug.method}`);
+}
+/* v6 overlay : vidéo portrait dans scène paysage = bandes latérales,
+   le centre de l'image doit tomber au centre de la scène, pas décalé. */
+{
+  const r=containRect(800,600,675,900);
+  const cx=r.x+0.5*r.w,cy=r.y+0.5*r.h;
+  const ok=Math.abs(cx-400)<0.01&&Math.abs(cy-300)<0.01&&r.x>100&&r.h===600;
+  if(!ok)fail++;
+  console.log(`${ok?'OK  ':'FAIL'} v6 containRect portrait: rect x=${r.x} y=${r.y} ${r.w}x${r.h} centre ${cx},${cy}`);
 }
 
 console.log(fail?`\n${fail} échec(s)`:'\nTous les tests passent');

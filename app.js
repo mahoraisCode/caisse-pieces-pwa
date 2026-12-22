@@ -1,4 +1,6 @@
 const $=id=>document.getElementById(id);
+const APP_VERSION='v6';
+let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
 const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
 let coins=[]; // {v,x,y,r,source,confidence}
 let stream=null,lastFrame=null,deferredInstall=null,lastMask=null,lastDebug=null,autoTimer=null;
@@ -7,6 +9,36 @@ const CALIB_KEY='caisseCalibrationV1',CAM_KEY='caisseCameraId';
 let calibration={};
 try{calibration=JSON.parse(localStorage.getItem(CALIB_KEY)||'{}');}catch(e){calibration={};}
 const saveCalibration=()=>localStorage.setItem(CALIB_KEY,JSON.stringify(calibration));
+/* Réglages : migration v6. D'anciens réglages (sensibilité/taille min) ont pu
+   produire les faux positifs minuscules de la capture 13h48 ; on repart des
+   valeurs par défaut v6, calibration et caméra conservées. */
+const SETTINGS_KEY='caisseSettingsV6',SETTINGS_VER_KEY='caisseSettingsVersion';
+(function migrateSettings(){
+  try{
+    if(localStorage.getItem(SETTINGS_VER_KEY)!=='6'){
+      ['caisseSettings','caisseSensitivity','caisseMinSize','sensitivity','minSize']
+        .forEach(k=>localStorage.removeItem(k));
+      localStorage.removeItem(SETTINGS_KEY);
+      localStorage.setItem(SETTINGS_VER_KEY,'6');
+    }
+    const saved=JSON.parse(localStorage.getItem(SETTINGS_KEY)||'null');
+    if(saved){
+      if(saved.sensitivity!=null)$('sensitivity').value=saved.sensitivity;
+      if(saved.minSize!=null)$('minSize').value=saved.minSize;
+      if(saved.distance)$('distance').value=saved.distance;
+      $('autoScan').checked=!!saved.autoScan;
+      $('showMask').checked=!!saved.showMask;
+    }
+  }catch(e){}
+  const persist=()=>{try{localStorage.setItem(SETTINGS_KEY,JSON.stringify({
+    sensitivity:+$('sensitivity').value,minSize:+$('minSize').value,
+    distance:$('distance').value,autoScan:$('autoScan').checked,
+    showMask:$('showMask').checked}));}catch(e){}};
+  ['sensitivity','minSize','distance','autoScan','showMask']
+    .forEach(id=>$(id).addEventListener('change',persist));
+})();
+$('appVersion').textContent=APP_VERSION;
+$('footerVersion').textContent=APP_VERSION;
 const calibratedCount=()=>DENOMS.filter(d=>calibration[d.v]?.samples?.length).length;
 const fmt=c=> (c/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const cents=id=>Math.round((parseFloat($(id).value.replace(',','.'))||0)*100);
@@ -72,6 +104,15 @@ async function listCameras(){
     return cams;
   }catch(e){return [];}
 }
+function setStageAspect(w,h){
+  if(!w||!h)return;
+  sourceDims={w,h};
+  const stage=$('overlay').parentElement,ratio=w/h;
+  stage.style.aspectRatio=w+' / '+h;
+  /* Portrait : largeur limitée par la hauteur d'écran, sinon la scène
+     déborde ou écrase la vidéo entre bandes noires (capture 13h48). */
+  stage.style.width=ratio<1?`min(100%, calc(72vh * ${ratio}))`:'100%';
+}
 function stopStream(){
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;$('video').srcObject=null;
@@ -95,6 +136,7 @@ async function startCamera(){
   }
   try{
     $('video').srcObject=stream;await $('video').play();
+    setStageAspect($('video').videoWidth,$('video').videoHeight);
     $('photoView').style.display='none';
     $('camPlaceholder').style.display='none';$('camStatus').textContent='en direct';
     $('scanBtn').disabled=false;
@@ -147,7 +189,8 @@ $('scanBtn').onclick=()=>{
 };
 $('photoInput').onchange=e=>{
   const f=e.target.files[0];if(!f)return;
-  const img=new Image();img.onload=()=>{lastFrame=captureCanvas(img,img.naturalWidth,img.naturalHeight);
+  const img=new Image();img.onload=()=>{setStageAspect(img.naturalWidth,img.naturalHeight);
+    lastFrame=captureCanvas(img,img.naturalWidth,img.naturalHeight);
     const ph=$('photoView');ph.src=lastFrame.toDataURL('image/jpeg',.9);ph.style.display='block';
     $('camPlaceholder').style.display='none';detectCoins(lastFrame);URL.revokeObjectURL(img.src);};
   img.src=URL.createObjectURL(f);
@@ -164,10 +207,19 @@ function runDetect(canvas,useCalibration=true){
     calibration:useCalibration?calibration:null,scaleKnown:false});
 }
 function detectCoins(canvas){
+  sourceDims={w:canvas.width,h:canvas.height};
   const res=runDetect(canvas,true);
-  coins=res.coins;lastMask={mask:res.mask,w:canvas.width,h:canvas.height};lastDebug=res.debug;
+  /* Défense en profondeur : même si un vieux detection.js traîne en cache,
+     aucune pièce minuscule ne passe (plancher 7,2 % + cohérence de taille). */
+  const floor=Math.round(Math.min(canvas.width,canvas.height)*0.072);
+  coins=res.coins.filter(c=>c.diamPx>=floor);
+  if(coins.length>1){const big=Math.max(...coins.map(c=>c.diamPx));
+    coins=coins.filter(c=>c.diamPx>=big*0.48);}
+  const filtered=res.coins.length-coins.length;
+  lastMask={mask:res.mask,w:canvas.width,h:canvas.height};lastDebug=res.debug;
   $('debugInfo').textContent=
-    `Méthode ${res.debug.method} · fond rgb(${res.debug.bg.join(',')}) · `+
+    `${APP_VERSION} · méthode ${res.debug.method} · fond rgb(${res.debug.bg.join(',')}) · `+
+    (filtered?`${filtered} minuscule(s) filtrée(s) · `:'')+
     `${coins.length} pièce(s) · calibration ${res.debug.calibratedCount||0}/8 · `+
     `échelle ${res.debug.scaleUsed||'?'} px/mm · diamètre min ${res.debug.minDiamPx||'?'}px · masque ${Math.round((res.debug.maskRatio||0)*100)}% · `+
     `essais: ${res.debug.trials.map(t=>`${t.name}:${t.coins}`).join(' ')}`;
@@ -251,28 +303,39 @@ function drawOverlay(){
   const c=$('overlay'),stage=c.parentElement.getBoundingClientRect();
   c.width=stage.width*devicePixelRatio;c.height=stage.height*devicePixelRatio;
   const ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
+  /* Zone réellement affichée (object-fit:contain) : sans elle, vidéo
+     portrait = cercles décalés dans les bandes noires (capture 13h48). */
+  const rect=CoinDetect.containRect(stage.width,stage.height,sourceDims.w,sourceDims.h);
+  const dpr=devicePixelRatio;
   if($('showMask')?.checked&&lastMask){
     const mc=document.createElement('canvas');mc.width=lastMask.w;mc.height=lastMask.h;
     const mctx=mc.getContext('2d'),img=mctx.createImageData(lastMask.w,lastMask.h);
     for(let p=0;p<lastMask.mask.length;p++)if(lastMask.mask[p]){
       img.data[p*4]=255;img.data[p*4+1]=40;img.data[p*4+2]=40;img.data[p*4+3]=110;}
     mctx.putImageData(img,0,0);ctx.imageSmoothingEnabled=false;
-    ctx.drawImage(mc,0,0,c.width,c.height);}
-  ctx.lineWidth=4*devicePixelRatio;ctx.font=`bold ${18*devicePixelRatio}px system-ui`;ctx.textAlign='center';
+    ctx.drawImage(mc,rect.x*dpr,rect.y*dpr,rect.w*dpr,rect.h*dpr);}
+  ctx.lineWidth=4*dpr;ctx.font=`bold ${18*dpr}px system-ui`;ctx.textAlign='center';
   for(const coin of coins.filter(x=>x.source==='camera')){
-    const x=coin.x*c.width,y=coin.y*c.height,r=coin.r*c.width;
+    const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
     ctx.strokeStyle='#22ff88';ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();
     ctx.fillStyle='#0b3d2e';const label=DENOMS.find(d=>d.v===coin.v).label;
-    const tw=ctx.measureText(label).width+16*devicePixelRatio;
-    ctx.fillRect(x-tw/2,y-r-30*devicePixelRatio,tw,26*devicePixelRatio);
-    ctx.fillStyle='white';ctx.fillText(label,x,y-r-11*devicePixelRatio);
+    const tw=ctx.measureText(label).width+16*dpr;
+    const lx=Math.min(Math.max(x,tw/2+2),c.width-tw/2-2);
+    const ly=Math.max(y-r-30*dpr,2);
+    ctx.fillRect(lx-tw/2,ly,tw,26*dpr);
+    ctx.fillStyle='white';ctx.fillText(label,lx,ly+19*dpr);
   }
 }
 $('overlay').onclick=e=>{
-  const rect=e.target.getBoundingClientRect(),x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;
+  const el=e.target,rectEl=el.getBoundingClientRect();
+  const rect=CoinDetect.containRect(rectEl.width,rectEl.height,sourceDims.w,sourceDims.h);
+  const sx=((e.clientX-rectEl.left)-rect.x)/rect.w;
+  const sy=((e.clientY-rectEl.top)-rect.y)/rect.h;
   let best=-1,bd=1e9;
-  coins.forEach((c,i)=>{if(c.source!=='camera')return;const d=Math.hypot(c.x-x,c.y-y);if(d<bd){bd=d;best=i;}});
-  if(best>=0&&bd<.18)cycleCoin(best);
+  coins.forEach((c,i)=>{if(c.source!=='camera')return;
+    const d=Math.hypot((c.x-sx)*sourceDims.w,(c.y-sy)*sourceDims.h);
+    if(d<bd){bd=d;best=i;}});
+  if(best>=0&&bd<coins[best].r*sourceDims.w*1.4)cycleCoin(best);
 };
 window.addEventListener('resize',drawOverlay);
 
@@ -285,5 +348,32 @@ $('datasetBtn').onclick=()=>{
 
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;$('installBtn').hidden=false;});
 $('installBtn').onclick=async()=>{deferredInstall?.prompt();};
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+/* Mise à jour forcée : SW network-first + updateViaCache none + rechargement
+   unique quand le nouveau SW prend la main. Fini l'ancienne version servie
+   en silence depuis le cache (capture 13h48). */
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('sw.js?v=6',{updateViaCache:'none'})
+    .then(reg=>reg.update()).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    try{
+      if(sessionStorage.getItem('caisseReloadedFor')!==APP_VERSION){
+        sessionStorage.setItem('caisseReloadedFor',APP_VERSION);
+        location.reload();
+      }
+    }catch(e){}
+  });
+}
+fetch('version.json?ts='+Date.now(),{cache:'no-store'})
+  .then(r=>r.json())
+  .then(v=>{if(v.version&&v.version!==APP_VERSION)$('updateBanner').hidden=false;})
+  .catch(()=>{});
+$('updateBtn').onclick=async()=>{
+  try{
+    const ks=await caches.keys();
+    await Promise.all(ks.map(k=>caches.delete(k)));
+    const reg=await navigator.serviceWorker?.getRegistration();
+    await reg?.update();
+  }catch(e){}
+  location.reload();
+};
 render();
