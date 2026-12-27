@@ -2,6 +2,24 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v11 — écran de caisse (27 déc. 2026)
+
+Tout tient sur un écran, sans défilement. Deux modes : **Caméra** et **Manuel**.
+
+- Bandeau : posé à gauche, à rendre à droite, écart au milieu. **Orange −** il
+  manque, **vert ✓** exact (son + vibration), **rouge +** trop. **Vert pâle ✓ ?** :
+  somme juste, mais une lecture n'est pas sûre (pas de son).
+- **Saisir** ouvre le clavier : somme directe (2 5 0 = 2,50 €) ou calcul à partir
+  du prix et du billet reçu. **Valider** passe au client suivant et rouvre le
+  clavier ; si la somme n'est pas exacte, un second appui est demandé.
+- Caméra : comptage en continu par défaut ; seul ce qui est visible dans le cadre
+  est compté. Toucher une pièce fige l'image pour corriger. « + Billet » ajoute
+  les billets, que la caméra ne lit pas.
+- « Compter la 1 € repère » ne concerne que la pièce repère ; les autres 1 €
+  sont toujours comptées.
+- Manuel : appui = ajouter, appui long = retirer. Total séparé de la caméra.
+- L'analyse tourne dans `worker.js` pour garder les boutons réactifs.
+
 ## v10 — la 1 € sert de règle (27 déc. 2026)
 
 **Utilisation** : poser les pièces du rendu à plat et séparées, avec une **1 €

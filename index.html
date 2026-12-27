@@ -3,97 +3,97 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b3d2e">
-<title>Caisse Pièces — compter le rendu</title>
+<meta name="theme-color" content="#10231b">
+<title>Caisse Pièces</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
-<header>
-  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v10</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
-  <button id="installBtn" class="ghost" hidden>Installer</button>
-</header>
+<div id="app" class="app" data-mode="cam" data-state="none">
+  <nav class="tabs" role="tablist" aria-label="Mode de comptage">
+    <button id="tabCam" role="tab" aria-selected="true" aria-controls="camPane">📷 Caméra</button>
+    <button id="tabMan" role="tab" aria-selected="false" aria-controls="manPane">✋ Manuel</button>
+  </nav>
 
-<main>
-<div id="updateBanner" class="updateBanner" hidden>⚠️ Nouvelle version disponible. <button id="updateBtn" type="button">Mettre à jour maintenant</button></div>
-<section class="card">
-  <h2>📖 Comment utiliser (1 minute)</h2>
-  <ol class="hint" style="font-size:1rem;line-height:1.5;padding-left:1.2em">
-    <li>Garde une <b>pièce de 1 € témoin</b> à côté des pièces du rendu. Elle sert de règle : l'app connaît sa taille exacte et mesure les autres avec. <b>Aucun calibrage</b>, tu peux bouger le téléphone.</li>
-    <li>Pièces <b>à plat, séparées, sans se chevaucher</b>. Tiens le téléphone <b>bien au-dessus</b>, à plat, image nette.</li>
-    <li>Tape le prix et le billet, puis <b>Compter les pièces</b>. La 1 € témoin est entourée en <b>bleu</b> et n'est pas comptée.</li>
-    <li><b>Orange</b> = pas sûr : touche le cercle pour confirmer ou corriger. <b>« ? »</b> = pas de 1 € visible, donc pas de mesure.</li>
-    <li><b>Client suivant →</b> et on recommence.</li>
-  </ol>
-</section>
+  <main class="frame">
+    <div class="sums">
+      <div class="sum"><span>Posé</span><strong id="posedSum">0,00 €</strong></div>
+      <div id="diff" class="diff" role="status"></div>
+      <button id="dueBtn" class="sum right" type="button"><span>À rendre</span><strong id="dueSum">—</strong></button>
+    </div>
 
-<section class="card amounts">
-  <label>Article / à payer (€)<input id="due" inputmode="decimal" type="number" step="0.01" min="0" value="3.00"></label>
-  <label>Client donne (€)<input id="paid" inputmode="decimal" type="number" step="0.01" min="0" value="5.00"></label>
-  <div class="quick">
-    <button data-paid="5">Billet 5 €</button><button data-paid="10">10 €</button><button data-paid="20">20 €</button><button data-paid="50">50 €</button>
+    <section id="camPane" class="pane cam" role="tabpanel" aria-labelledby="tabCam">
+      <video id="video" playsinline muted></video>
+      <img id="photoView" alt="Photo analysée" hidden>
+      <canvas id="overlay"></canvas>
+      <div id="camOff" class="camOff">
+        <p id="camOffText">Pose les pièces à plat, séparées, avec une 1 € à côté.</p>
+        <button id="camOffBtn" class="big" type="button">📷 Ouvrir la caméra</button>
+      </div>
+      <p id="msg" class="msg" role="status" hidden></p>
+      <button id="resumeBtn" class="big float" type="button" hidden>▶ Reprendre</button>
+      <button id="scanBtn" class="big float" type="button" hidden>🔎 Compter</button>
+      <label class="pill left"><input id="countRef" type="checkbox"> Compter la 1 € repère</label>
+      <button id="billBtn" class="pill rightPill" type="button" aria-expanded="false" aria-controls="billPop">+ Billet</button>
+      <div id="billPop" class="pop" hidden><div id="billPopList" class="bills"></div>
+        <div class="popRow"><button id="billUndo" type="button">↶ Retirer</button><button id="billClose" type="button">Fermer</button></div></div>
+      <div id="picker" class="pop" hidden><p id="pickerTitle">Quelle pièce est-ce ?</p>
+        <div id="pickerCoins" class="pickerCoins"></div>
+        <div class="popRow"><button id="pickerDrop" type="button">Ce n’est pas une pièce</button><button id="pickerClose" type="button">Fermer</button></div></div>
+    </section>
+
+    <section id="manPane" class="pane man" role="tabpanel" aria-labelledby="tabMan" hidden>
+      <div id="bills" class="bills"></div>
+      <div id="manualCoins" class="coins"></div>
+      <div class="manRow"><button id="undoBtn" type="button">↶ Annuler</button><button id="clearBtn" type="button">Tout effacer</button></div>
+    </section>
+  </main>
+
+  <button id="optBtn" class="optBtn" type="button" aria-expanded="false" aria-controls="options">Options <span aria-hidden="true">▴</span></button>
+
+  <footer class="bar">
+    <button id="enterBtn" type="button">⌨ Saisir</button>
+    <button id="nextBtn" type="button">Valider</button>
+  </footer>
+
+  <div id="sheetBack" class="sheetBack" hidden></div>
+  <section id="options" class="sheet" aria-label="Options" hidden>
+    <div class="sheetGrid">
+      <button id="startCam" type="button">📷 Ouvrir la caméra</button>
+      <button id="flipCam" type="button">🔄 Avant / arrière</button>
+      <button id="scanOpt" type="button">🔎 Compter les pièces</button>
+      <button id="torchBtn" type="button" disabled>🔦 Torche</button>
+      <label class="btn">🖼 Photo<input id="photoInput" type="file" accept="image/*" capture="environment" hidden></label>
+      <button id="speakBtn" type="button">🗣 Dire la somme</button>
+    </div>
+    <label class="switch"><input id="autoScan" type="checkbox" checked> Compter en continu</label>
+    <label class="switch"><input id="soundOn" type="checkbox" checked> Son et vibration quand c’est exact</label>
+    <label class="field">Objectif <select id="cameraSelect"><option value="">Arrière par défaut</option></select></label>
+    <details><summary>Aide et diagnostic</summary>
+      <p>Pose toujours une 1 € près des pièces : elle sert de règle. Pièces à plat, sans se chevaucher, téléphone bien au-dessus. Touche une pièce à l’écran pour corriger sa valeur. En manuel, un appui long retire une pièce.</p>
+      <p id="debugInfo">Aucun comptage pour l’instant.</p>
+      <div class="sheetGrid"><button id="datasetBtn" type="button">⬇ Télécharger cet exemple</button><button id="installBtn" type="button" hidden>Installer l’app</button></div>
+      <p>Caisse Pièces <b id="appVersion"></b>. Tout reste sur ce téléphone.</p>
+    </details>
+    <button id="optClose" class="big" type="button">Fermer</button>
+  </section>
+
+  <button id="updateBtn" class="update" type="button" hidden>Nouvelle version : mettre à jour</button>
+</div>
+
+<dialog id="amount" class="amount" aria-labelledby="amountTitle">
+  <h2 id="amountTitle">Somme à rendre</h2>
+  <div class="seg"><button id="segDirect" type="button" aria-pressed="true">Je connais la somme</button><button id="segCalc" type="button" aria-pressed="false">Calculer</button></div>
+  <div class="fields">
+    <button class="amt" data-field="due" type="button"><span>À rendre</span><strong></strong></button>
+    <button class="amt" data-field="price" type="button"><span>À payer</span><strong></strong></button>
+    <button class="amt" data-field="paid" type="button"><span>Reçu</span><strong></strong></button>
   </div>
-  <div class="bigline"><span>À rendre</span><strong id="changeDue">2,00 €</strong></div>
-  <p id="suggestion" class="hint"></p>
-</section>
-
-<section class="card cameraCard">
-  <div class="row between"><h2>Caméra</h2><span id="camStatus" class="badge">arrêtée</span></div>
-  <div class="stage">
-    <video id="video" playsinline muted></video><img id="photoView" alt="Photo analysée" style="display:none">
-    <canvas id="overlay"></canvas>
-    <div id="tiltInfo" class="tiltInfo" hidden></div>
-    <div id="camPlaceholder">Pose les pièces du rendu à plat, séparées, avec une 1 € témoin à côté.<br>Téléphone bien au-dessus, image nette.</div>
-  </div>
-  <label>Appareil photo (Android : choisis l'objectif principal arrière, pas le grand-angle)
-    <select id="cameraSelect"><option value="">Arrière par défaut</option></select>
-  </label>
-  <div class="row wrap">
-    <button id="startCam" class="primary">📷 Ouvrir la caméra</button>
-    <button id="flipCam" type="button">🔄 Avant / arrière</button>
-    <button id="scanBtn" disabled>🔎 Compter les pièces</button>
-    <button id="torchBtn" disabled>🔦 Torche</button>
-    <label class="fileBtn">Photo<input id="photoInput" type="file" accept="image/*" capture="environment" hidden></label>
-  </div>
-  <label class="refToggle"><input id="countRef" type="checkbox"> Compter aussi la 1 € témoin dans la somme (si elle fait partie du rendu)</label>
-  <p id="camInfo" class="hint"></p>
-  <p class="hint"><b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
-  <details>
-    <summary>Réglages détection</summary>
-    <label><input id="autoScan" type="checkbox"> Compter en continu (toutes les ~3 s)</label>
-    <p id="debugInfo" class="hint">Diagnostic détection : en attente d’un comptage.</p>
-  </details>
-</section>
-
-<section class="card result">
-  <div class="grid3">
-    <div><span>Posé devant caméra</span><strong id="posedSum">0,00 €</strong></div>
-    <div><span>Manque / trop</span><strong id="diff">-2,00 €</strong></div>
-    <div><span>Pièces</span><strong id="coinCount">0</strong></div>
-  </div>
-  <div id="verdict" class="verdict wait">Pose les pièces puis compte.</div>
-  <div id="detectedList" class="chips"></div>
-  <div class="row wrap">
-    <button id="speakBtn">🔊 Dire la somme</button>
-    <button id="clearBtn">Effacer</button>
-    <button id="nextBtn" class="primary">Client suivant →</button>
-  </div>
-</section>
-
-<section class="card">
-  <h2>Ajout manuel rapide</h2>
-  <p class="hint">Si la caméra hésite, touche les pièces que tu poses. Appui long = retirer une.</p>
-  <div id="manualCoins" class="coins"></div>
-</section>
-
-<section class="card">
-  <h2>Collecter des exemples pour entraîner le vrai modèle</h2>
-  <p class="hint">Après correction des valeurs, télécharge photo + étiquettes JSON. 300 à 800 photos de ta caisse réelle vaudront mieux qu'un modèle générique.</p>
-  <button id="datasetBtn">⬇ Télécharger cet exemple</button>
-</section>
-</main>
-<footer>Caisse Pièces <b id="footerVersion">v10</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
-<script src="detection.js?v=10"></script><script src="app.js?v=10"></script>
+  <div id="paidQuick" class="bills"></div>
+  <div id="keys" class="keys"></div>
+  <div class="popRow"><button id="amountCancel" type="button">Annuler</button><button id="amountOk" class="ok" type="button">OK</button></div>
+</dialog>
+<script src="detection.js?v=11"></script><script src="app.js?v=11"></script>
 </body>
 </html>

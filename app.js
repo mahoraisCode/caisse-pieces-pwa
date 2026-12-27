@@ -1,369 +1,375 @@
+'use strict';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v10';
-let sourceDims={w:4,h:3}; // dimensions réelles vidéo/photo analysée (overlay)
-const DENOMS=[{v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},{v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},{v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},{v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
-let coins=[]; // {v,x,y,r,source,confidence}
-let partialCoins=[]; // pièces coupées au bord : signalées, NON comptées (v9)
-let stream=null,lastFrame=null,deferredInstall=null,lastDebug=null,autoTimer=null;
-let facing='environment',scanState='idle',busy=false,scanId=0,tooFar=false; // idle | ok | noref | none
+const APP_VERSION='v11';
+const DENOMS=CoinDetect.DENOMS,COIN_ORDER=[200,100,50,20,10,5,2,1],BILLS=[500,1000,2000,5000,10000];
 const CAM_KEY='caisseCameraId',SETTINGS_KEY='caisseSettingsV10';
-/* v10 : une 1 € témoin remplace le calibrage. Par défaut elle est EN PLUS du
-   rendu, donc non comptée ; la case la fait compter si elle en fait partie. */
-try{const saved=JSON.parse(localStorage.getItem(SETTINGS_KEY)||'null');
-  if(saved)$('countRef').checked=!!saved.countRef;
-  ['caisseCalibrationV1','caisseSettingsV7','caisseSettingsVersion'].forEach(k=>localStorage.removeItem(k));}catch(e){}
-$('countRef').addEventListener('change',()=>{
-  try{localStorage.setItem(SETTINGS_KEY,JSON.stringify({countRef:$('countRef').checked}));}catch(e){}
-  render();});
-const counted=()=>coins.filter(c=>!c.isRef||$('countRef').checked);
-const isDoubt=c=>c.v==null||(c.source==='camera'&&!c.isRef&&!c.fixed&&(c.confidence??0)<0.5);
-$('appVersion').textContent=APP_VERSION;
-$('footerVersion').textContent=APP_VERSION;
-const fmt=c=> (c/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
-const cents=id=>Math.round((parseFloat($(id).value.replace(',','.'))||0)*100);
+const fmt=c=>(c/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+const coinName=v=>DENOMS.find(d=>d.v===v).label;
+const app=$('app'),video=$('video');
 
-function suggestion(change){
-  if(change<0)return 'Le client n’a pas donné assez.';
-  if(change===0)return 'Compte exact, rien à rendre.';
-  let rest=change,out=[];
-  for(const d of DENOMS){const n=Math.floor(rest/d.v);if(n){out.push(`${n} × ${d.label}`);rest-=n*d.v;}}
-  return 'Rendu simple : '+out.join(' + ');
+/* ---------- État ---------- */
+let mode='cam';            // cam | man
+let target=null;           // somme à rendre en centimes, null = pas saisie
+let coins=[],partials=[];  // lus par la caméra
+let manual=[];             // billets et pièces saisis, dans l'ordre
+let scan='idle';           // idle | none | noref | ok
+let tooFar=false,frozen=null; // frozen : null | 'edit' | 'photo'
+let celebrated=null,skipUntil=0;
+let settings={countRef:false,autoScan:true,soundOn:true};
+try{Object.assign(settings,JSON.parse(localStorage.getItem(SETTINGS_KEY)||'{}'));}catch(e){}
+for(const k of ['countRef','autoScan','soundOn']){$(k).checked=!!settings[k];
+  $(k).addEventListener('change',()=>{settings[k]=$(k).checked;
+    try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch(e){}
+    if(k==='autoScan')kick();render();});}
+
+const sum=a=>a.reduce((s,v)=>s+v,0),isBill=v=>v>=500;
+/* La 1 € repère n'entre dans la somme que si la case est cochée. Une seule
+   1 € sert de repère : les autres 1 € posées sont toujours comptées. */
+const counted=()=>coins.filter(c=>!c.isRef||settings.countRef);
+const isDoubt=c=>c.v==null||(!c.isRef&&!c.fixed&&c.confidence<.5);
+/* Caméra : pièces vues + billets saisis (la caméra ne voit pas les billets).
+   Manuel : seulement ce qui est saisi. Jamais une pièce comptée deux fois. */
+function reading(){
+  if(mode==='man')return {total:sum(manual),any:manual.length>0,known:true,sure:true};
+  const list=counted(),bills=sum(manual.filter(isBill));
+  return {total:sum(list.map(c=>c.v||0))+bills,any:list.length>0||bills>0,
+    known:scan!=='noref'&&!list.some(c=>c.v==null),sure:!list.some(isDoubt)&&!partials.length};
 }
+function stateOf(r){
+  if(target==null)return 'none';
+  if(!r.known)return 'under';
+  if(r.total<target)return 'under';
+  if(r.total>target)return 'over';
+  return r.sure?'exact':'check';
+}
+
+/* ---------- Affichage ---------- */
 function render(){
-  const due=cents('due'),paid=cents('paid'),change=paid-due;
-  $('changeDue').textContent=fmt(Math.max(change,0));
-  $('suggestion').textContent=suggestion(change);
-  const list=counted(),posed=list.reduce((s,c)=>s+(c.v||0),0),diff=posed-change;
-  const unknown=list.filter(c=>c.v==null).length,doubt=list.filter(isDoubt).length;
-  $('posedSum').textContent=(unknown?'≥ ':'')+fmt(posed);
-  $('diff').textContent=unknown?'?':(diff>0?'+':'')+fmt(diff);
-  $('coinCount').textContent=list.length;
-  const verdict=$('verdict'),say=(cls,t)=>{verdict.className='verdict '+cls;verdict.textContent=t;};
-  if(scanState==='noref'&&unknown)
-    say('bad','🪙 Je ne vois pas la 1 € témoin : pose une pièce de 1 € à côté, bien visible, puis recompte. Sans elle, je ne peux pas mesurer les pièces.');
-  else if(partialCoins.length)
-    say('wait',`⚠️ ${partialCoins.length} pièce(s) au bord du cadre NON comptée(s) : remets-la entièrement dans le cadre, puis recompte.`);
-  else if(unknown)say('wait',`⚠️ ${unknown} pièce(s) inconnue(s) : touche le cercle pour choisir la valeur.`);
-  else if(!list.length)say('wait',`Pose ${fmt(Math.max(change,0))} devant la caméra${$('countRef').checked?'':', avec une 1 € témoin en plus'}.`);
-  else if(doubt&&tooFar)say('wait',`🔍 ${fmt(posed)} à vérifier : téléphone trop loin, rapproche-toi puis recompte.`);
-  else if(doubt)
-    say('wait',`⚠️ ${fmt(posed)} à vérifier : ${doubt} pièce(s) pas sûre(s), en orange. Touche-la pour corriger, ou recompte bien au-dessus.`);
-  else if(diff===0){say('ok',`✅ Exact : ${fmt(posed)} — tu peux donner au client.`+(coins.some(c=>c.isRef)&&!$('countRef').checked?' Garde la 1 € témoin.':''));navigator.vibrate?.([80,40,80]);}
-  else if(diff<0)say('wait',`Il manque ${fmt(-diff)}.`);
-  else say('bad',`⚠️ Trop de ${fmt(diff)}.`);
-  $('detectedList').innerHTML=partialCoins.map(()=>'<span class="chip" title="Pièce coupée au bord, non comptée">⚠️ bord du cadre</span>').join('')
-    +coins.map((c,i)=>`<button class="chip${c.isRef?' refChip':''}" data-i="${i}" title="Toucher pour corriger">${coinLabel(c)}${c.source==='camera'?' 📷':''}${isDoubt(c)?' ⚠️':''}</button>`).join('');
-  document.querySelectorAll('button.chip').forEach(b=>b.onclick=()=>cycleCoin(+b.dataset.i));
+  const r=reading(),st=stateOf(r),gap=target==null?0:r.total-target;
+  app.dataset.mode=mode;app.dataset.state=st;
+  $('posedSum').textContent=r.known?fmt(r.total):'?';
+  $('dueSum').textContent=target==null?'Saisir':fmt(target);
+  $('diff').textContent=st==='none'?'':st==='exact'?'✓':st==='check'?'✓ ?':!r.known?'−':(gap<0?'− ':'+ ')+fmt(Math.abs(gap));
+  $('diff').setAttribute('aria-label',{none:'',exact:'Somme exacte',check:'Exact à vérifier',under:'Il manque '+fmt(Math.abs(gap)),over:'Trop de '+fmt(Math.abs(gap))}[st]);
+  const skipping=Date.now()<skipUntil;
+  $('nextBtn').textContent=skipping?'Passer quand même ?':st==='exact'?'✓ Valider':'Valider';
+  const bills=manual.filter(isBill);
+  $('billBtn').textContent=bills.length?'Billets '+sum(bills)/100+' €':'+ Billet';
+  for(const b of document.querySelectorAll('[data-add]')){const n=manual.filter(v=>v===+b.dataset.add).length;
+    let tag=b.querySelector('.n');if(n&&!tag){tag=document.createElement('span');tag.className='n';b.append(tag);}
+    if(tag){tag.hidden=!n;tag.textContent='×'+n;}}
+  $('undoBtn').disabled=$('clearBtn').disabled=!manual.length;$('billUndo').disabled=!bills.length;
+  $('camOff').hidden=!!stream||frozen==='photo';
+  $('resumeBtn').hidden=!frozen||!$('picker').hidden||!$('billPop').hidden;
+  $('scanBtn').hidden=settings.autoScan||!!frozen||!stream||!$('billPop').hidden;
+  $('startCam').textContent=stream?'⏹ Arrêter la caméra':'📷 Ouvrir la caméra';
+  $('scanOpt').disabled=!stream;
+  const m=message(st);$('msg').hidden=!m;if($('msg').textContent!==m)$('msg').textContent=m;
   drawOverlay();
+  if(st==='exact'){const key=target+':'+mode;if(celebrated!==key){celebrated=key;celebrate();}}
+  else if(st!=='check')celebrated=null;
 }
-function coinLabel(c){
-  if(c.v==null)return '?';
-  const l=DENOMS.find(d=>d.v===c.v).label;
-  return c.isRef?l+($('countRef').checked?' (repère)':' témoin, non comptée'):l;
+function message(st){
+  if(mode!=='cam'||(!stream&&frozen!=='photo'))return '';
+  if(scan==='noref')return 'Je ne vois pas la 1 €. Pose-la à côté des pièces, ou rapproche le téléphone.';
+  if(partials.length)return 'Une pièce dépasse du cadre : elle n’est pas comptée.';
+  if(coins.some(c=>c.v==null))return 'Touche les pièces « ? » pour choisir leur valeur.';
+  if(scan==='none')return 'Aucune pièce vue. Pose-les à plat avec une 1 €, ou rapproche le téléphone.';
+  if(tooFar)return 'Rapproche le téléphone.';
+  if(tiltDeg()>15)return 'Mets le téléphone bien à plat au-dessus des pièces.';
+  if(st==='check')return 'Somme juste, mais vérifie les pièces « ? ».';
+  return '';
 }
-/* Correction au toucher. Toucher le repère : ce n'était pas une 1 €, donc
-   toutes les mesures faites avec lui deviennent incertaines. */
-function cycleCoin(i){
-  const c=coins[i];
-  if(c.isRef){
-    if(!confirm('Cette pièce sert de repère 1 €. Ce n’est pas une 1 € ?'))return;
-    c.isRef=false;c.v=null;coins.forEach(o=>{if(o.source==='camera'&&!o.fixed)o.v=null;});scanState='noref';render();return;
-  }
-  const idx=DENOMS.findIndex(d=>d.v===c.v);
-  if(c.source==='camera'&&isDoubt(c)&&c.v!=null&&confirm(`C’est bien une pièce de ${DENOMS[idx].label} ?`)){c.fixed=true;render();return;}
-  c.v=DENOMS[(idx+1)%DENOMS.length].v;c.fixed=true;render();
+/* Zone de l'image affichée : la vidéo remplit le cadre, la photo est entière. */
+function viewRect(){
+  const s=$('camPane').getBoundingClientRect();
+  if(frozen==='photo'&&lastFrame)return CoinDetect.containRect(s.width,s.height,lastFrame.width,lastFrame.height);
+  return {x:0,y:0,w:s.width,h:s.height};
 }
-['due','paid'].forEach(id=>$(id).addEventListener('input',render));
-document.querySelectorAll('[data-paid]').forEach(b=>b.onclick=()=>{$('paid').value=b.dataset.paid;render();});
+function drawOverlay(){
+  const c=$('overlay'),W=c.clientWidth,H=c.clientHeight;if(!W||!H)return;
+  const dpr=window.devicePixelRatio||1,cw=Math.round(W*dpr),ch=Math.round(H*dpr);
+  if(c.width!==cw||c.height!==ch){c.width=cw;c.height=ch;}
+  const g=c.getContext('2d'),v=viewRect();g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  g.font='800 17px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';
+  const ring=(k,color,dash,label)=>{const x=v.x+k.x*v.w,y=v.y+k.y*v.h,r=k.r*v.w;
+    for(const [lw,col] of [[7,'#0009'],[4,color]]){g.lineWidth=lw;g.strokeStyle=col;g.setLineDash(dash);
+      g.beginPath();g.ellipse(x,y,r,(k.ry??k.r)*v.w,k.th||0,0,7);g.stroke();}
+    g.setLineDash([]);const tw=g.measureText(label).width+14,lx=Math.min(Math.max(x,tw/2+2),W-tw/2-2),ly=Math.min(Math.max(y,14),H-14);
+    g.fillStyle='#10231be0';g.beginPath();g.roundRect?g.roundRect(lx-tw/2,ly-13,tw,26,6):g.rect(lx-tw/2,ly-13,tw,26);g.fill();
+    g.fillStyle=color;g.fillText(label,lx,ly+1);};
+  for(const k of partials)ring(k,'#ffffff',[4,8],'bord');
+  for(const k of coins)k.isRef?ring(k,'#6cc4ff',[],settings.countRef?'1 €':'repère')
+    :isDoubt(k)?ring(k,'#ffffff',[9,7],k.v==null?'?':coinName(k.v)+' ?'):ring(k,'#5dff9e',[],coinName(k.v));
+}
 
-// Manual coins, long press removes one
-for(const d of DENOMS){
-  const b=document.createElement('button');b.className='coin '+d.family;b.textContent=d.label;b.title='Ajouter '+d.label;
-  let timer;
-  b.onclick=()=>{coins.push({v:d.v,source:'manuel'});render();};
-  b.onpointerdown=()=>timer=setTimeout(()=>{const i=coins.map(c=>c.v).lastIndexOf(d.v);if(i>=0)coins.splice(i,1);render();},650);
-  b.onpointerup=b.onpointerleave=()=>clearTimeout(timer);
-  $('manualCoins').appendChild(b);
+/* ---------- Son et vibration ---------- */
+let audio=null;
+function unlockAudio(){try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume();}catch(e){}}
+function celebrate(){
+  if(!settings.soundOn)return;
+  try{navigator.vibrate?.([70,50,120]);}catch(e){}
+  if(!audio||audio.state!=='running')return;
+  [[880,0],[1318.5,.11]].forEach(([f,t])=>{const o=audio.createOscillator(),g=audio.createGain(),a=audio.currentTime+t;
+    o.frequency.value=f;g.gain.setValueAtTime(.0001,a);g.gain.exponentialRampToValueAtTime(.35,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+.17);
+    o.connect(g).connect(audio.destination);o.start(a);o.stop(a+.19);});
 }
-$('clearBtn').onclick=()=>{scanId++;coins=[];partialCoins=[];scanState='idle';render();};
-$('nextBtn').onclick=()=>{scanId++;coins=[];partialCoins=[];scanState='idle';$('due').value='0.00';$('paid').value='0.00';render();$('due').focus();};
-$('speakBtn').onclick=()=>{
-  const posed=counted().reduce((s,c)=>s+(c.v||0),0);
-  const txt=posed?`Somme posée : ${fmt(posed).replace('€','euros')}. ${$('verdict').textContent}`:'Aucune pièce comptée.';
-  const u=new SpeechSynthesisUtterance(txt);u.lang='fr-FR';speechSynthesis.cancel();speechSynthesis.speak(u);
+addEventListener('pointerdown',()=>{unlockAudio();if(stream)watchTilt();},{capture:true});
+
+/* ---------- Modes ---------- */
+function setMode(m){
+  if(m===mode)return;mode=m;closePops();skipUntil=0;celebrated=null;
+  $('tabCam').setAttribute('aria-selected',m==='cam');$('tabMan').setAttribute('aria-selected',m==='man');
+  $('camPane').hidden=m!=='cam';$('manPane').hidden=m!=='man';
+  if(m==='cam'){clearReading();startCamera();}else stopCamera();
+  render();
+}
+$('tabCam').onclick=()=>setMode('cam');$('tabMan').onclick=()=>setMode('man');
+function clearReading(){coins=[];partials=[];scan='idle';tooFar=false;frozen=null;reads=[];epoch++;$('photoView').hidden=true;$('picker').hidden=true;}
+
+/* ---------- Saisie manuelle ---------- */
+const add=v=>{manual.push(v);skipUntil=0;try{navigator.vibrate?.(12);}catch(e){}render();};
+const removeLast=test=>{const i=manual.findLastIndex?manual.findLastIndex(test):manual.map(test).lastIndexOf(true);if(i>=0)manual.splice(i,1);render();};
+/* Appui court = ajouter, appui long = retirer une. */
+function addButton(parent,v){
+  const b=document.createElement('button');b.type='button';b.dataset.add=v;
+  b.className=isBill(v)?'bill b'+v/100:'coin v'+v+' '+DENOMS.find(d=>d.v===v).family;
+  b.textContent=isBill(v)?v/100+' €':coinName(v);
+  let timer=0,long=false;
+  b.onpointerdown=()=>{long=false;timer=setTimeout(()=>{long=true;removeLast(x=>x===v);},500);};
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>clearTimeout(timer);
+  b.oncontextmenu=e=>e.preventDefault();
+  b.onclick=()=>{if(long){long=false;return;}add(v);};
+  parent.append(b);
+}
+BILLS.forEach(v=>{addButton($('bills'),v);addButton($('billPopList'),v);});
+COIN_ORDER.forEach(v=>addButton($('manualCoins'),v));
+$('undoBtn').onclick=()=>removeLast(()=>true);$('billUndo').onclick=()=>removeLast(isBill);
+$('billClose').onclick=()=>{closePops();render();};
+$('clearBtn').onclick=()=>{manual=[];render();};
+$('billBtn').onclick=()=>{const open=$('billPop').hidden;closePops();$('billPop').hidden=!open;$('billBtn').setAttribute('aria-expanded',open);render();};
+function closePops(){$('billPop').hidden=true;$('picker').hidden=true;$('billBtn').setAttribute('aria-expanded',false);}
+
+/* ---------- Valider : client suivant ---------- */
+$('nextBtn').onclick=()=>{
+  const st=stateOf(reading());
+  /* somme pas exacte : un second appui est demandé, pour éviter l'erreur */
+  if((st==='under'||st==='over')&&Date.now()>=skipUntil){skipUntil=Date.now()+3000;render();setTimeout(render,3050);return;}
+  const had=target!=null;target=null;manual=[];skipUntil=0;celebrated=null;closePops();clearReading();render();kick();
+  if(had)openAmount();
 };
 
-/* Choix appareil photo Android : enumerateDevices (libellés après autorisation),
-   persistance deviceId, bascule avant/arrière, torche selon objectif. */
+/* ---------- Clavier : somme à rendre ---------- */
+const entry={due:0,price:0,paid:0};let field='due',calc=false,fresh=true;
+const dlg=$('amount');
+const entryValue=()=>calc?entry.paid-entry.price:entry.due;
+function renderAmount(){
+  $('segDirect').setAttribute('aria-pressed',!calc);$('segCalc').setAttribute('aria-pressed',calc);$('paidQuick').hidden=!calc;
+  for(const b of dlg.querySelectorAll('.amt')){const f=b.dataset.field;b.hidden=(f==='due')===calc;b.classList.toggle('active',f===field);
+    b.querySelector('strong').textContent=fmt(entry[f]);}
+  const v=entryValue();$('amountOk').disabled=v<=0;
+  $('amountOk').textContent=!calc?'OK':v>0?'OK, rendre '+fmt(v):entry.paid&&v<0?'Il manque '+fmt(-v):'OK';
+}
+function openAmount(){if(dlg.open)return;closePops();closeSheet();entry.due=target||0;entry.price=entry.paid=0;field=calc?'price':'due';fresh=true;renderAmount();dlg.showModal();}
+/* Comme un terminal de paiement : 2 5 0 donne 2,50 € */
+function key(k){
+  let v=fresh&&k!=='del'?0:entry[field];fresh=false;
+  v=k==='del'?Math.floor(v/10):k==='00'?v*100:v*10+ +k;
+  if(v<=999999)entry[field]=v;renderAmount();
+}
+for(const k of ['1','2','3','4','5','6','7','8','9','00','0','del']){const b=document.createElement('button');b.type='button';
+  b.textContent=k==='del'?'⌫':k;if(k==='del')b.setAttribute('aria-label','Effacer');b.onclick=()=>key(k);$('keys').append(b);}
+for(const v of BILLS){const b=document.createElement('button');b.type='button';b.className='bill b'+v/100;b.textContent=v/100+' €';
+  b.onclick=()=>{entry.paid=v;field='paid';fresh=true;renderAmount();};$('paidQuick').append(b);}
+$('segDirect').onclick=()=>{calc=false;field='due';fresh=true;renderAmount();};
+$('segCalc').onclick=()=>{calc=true;field='price';fresh=true;renderAmount();};
+dlg.querySelectorAll('.amt').forEach(b=>b.onclick=()=>{field=b.dataset.field;fresh=true;renderAmount();});
+function confirmAmount(){const v=entryValue();if(v<=0)return;target=v;celebrated=null;skipUntil=0;dlg.close();render();}
+$('amountOk').onclick=confirmAmount;$('amountCancel').onclick=()=>dlg.close();
+dlg.addEventListener('keydown',e=>{
+  if(/^\d$/.test(e.key))key(e.key);else if(e.key==='Backspace')key('del');
+  else if(e.key==='Enter'){e.preventDefault();confirmAmount();}});
+dlg.addEventListener('close',()=>kick());
+$('enterBtn').onclick=$('dueBtn').onclick=openAmount;
+
+/* ---------- Options ---------- */
+function closeSheet(){$('options').hidden=$('sheetBack').hidden=true;$('optBtn').setAttribute('aria-expanded',false);}
+$('optBtn').onclick=()=>{$('options').hidden=$('sheetBack').hidden=false;$('optBtn').setAttribute('aria-expanded',true);$('optClose').focus({preventScroll:true});};
+$('optClose').onclick=$('sheetBack').onclick=closeSheet;
+addEventListener('keydown',e=>{if(e.key==='Escape'){closeSheet();closePops();render();}});
+$('speakBtn').onclick=()=>{const r=reading(),st=stateOf(r),gap=target==null?0:Math.abs(r.total-target);
+  const u=new SpeechSynthesisUtterance(!r.known?'Je ne peux pas encore mesurer les pièces.':
+    fmt(r.total)+{none:'',exact:', exact',check:', à vérifier',under:', il manque '+fmt(gap),over:', trop de '+fmt(gap)}[st]);
+  u.lang='fr-FR';speechSynthesis.cancel();speechSynthesis.speak(u);};
+
+/* ---------- Caméra ---------- */
+let stream=null,facing='environment',camId=0,wake=null;
 async function listCameras(){
-  try{
-    const devices=await navigator.mediaDevices.enumerateDevices();
-    const cams=devices.filter(d=>d.kind==='videoinput');
-    const sel=$('cameraSelect'),saved=localStorage.getItem(CAM_KEY)||'';
-    sel.innerHTML='<option value="">Arrière par défaut</option>'+cams.map((c,i)=>
-      `<option value="${c.deviceId}">${c.label||('Caméra '+(i+1))}</option>`).join('');
-    if(saved&&cams.some(c=>c.deviceId===saved))sel.value=saved;
-    return cams;
-  }catch(e){return [];}
+  try{const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),sel=$('cameraSelect'),saved=localStorage.getItem(CAM_KEY)||'';
+    sel.replaceChildren(new Option('Arrière par défaut',''),...cams.map((c,i)=>new Option(c.label||'Caméra '+(i+1),c.deviceId)));
+    if(cams.some(c=>c.deviceId===saved))sel.value=saved;}catch(e){}
 }
-function setStageAspect(w,h){
-  if(!w||!h)return;
-  sourceDims={w,h};
-  const stage=$('overlay').parentElement,ratio=w/h;
-  stage.style.aspectRatio=w+' / '+h;
-  /* Portrait : largeur limitée par la hauteur d'écran, sinon la scène
-     déborde ou écrase la vidéo entre bandes noires (capture 13h48). */
-  stage.style.width=ratio<1?`min(100%, calc(72vh * ${ratio}))`:'100%';
-}
-function stopStream(){
-  if(stream)stream.getTracks().forEach(t=>t.stop());
-  stream=null;$('video').srcObject=null;
-}
+function stopCamera(){camId++;stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;epoch++;$('torchBtn').disabled=true;
+  wake?.release?.().catch(()=>{});wake=null;}
 async function startCamera(){
-  watchTilt();
-  stopStream();
-  const deviceId=$('cameraSelect').value||localStorage.getItem(CAM_KEY)||'';
-  const attempts=[];
-  if(deviceId)attempts.push({deviceId:{exact:deviceId},width:{ideal:1920},height:{ideal:1440},focusMode:{ideal:'continuous'},exposureMode:{ideal:'continuous'}});
-  attempts.push({facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1440},focusMode:{ideal:'continuous'},exposureMode:{ideal:'continuous'}});
-  attempts.push(true);
-  let lastErr=null;
-  for(const video of attempts){
-    try{stream=await navigator.mediaDevices.getUserMedia({video,audio:false});break;}
-    catch(e){lastErr=e;stream=null;}
-  }
-  if(!stream){
-    $('camStatus').textContent='refusée / indisponible';
-    alert('Caméra indisponible : '+(lastErr?.message||'')+'\n\nIl faut HTTPS ou localhost, et autoriser la caméra. Tu peux aussi utiliser le bouton Photo ou l’ajout manuel.');
-    return;
-  }
-  try{
-    $('video').srcObject=stream;await $('video').play();
-    setStageAspect($('video').videoWidth,$('video').videoHeight);
-    $('photoView').style.display='none';
-    $('camPlaceholder').style.display='none';$('camStatus').textContent='en direct';
-    $('scanBtn').disabled=false;
-    const track=stream.getVideoTracks()[0],settings=track.getSettings?.()||{};
-    $('torchBtn').disabled=!(track.getCapabilities?.().torch);
-    $('startCam').textContent='⏹ Arrêter la caméra';
-    if(settings.deviceId)localStorage.setItem(CAM_KEY,settings.deviceId);
-    await listCameras();
-    if(settings.deviceId)$('cameraSelect').value=settings.deviceId;
-    const label=$('cameraSelect').selectedOptions[0]?.textContent||track.label||'caméra';
-    $('camInfo').textContent=`Objectif : ${label} · ${settings.width||$('video').videoWidth}×${settings.height||$('video').videoHeight}`+
-      `${settings.facingMode?' · '+settings.facingMode:''}. Objectif principal arrière, image nette d’abord, évite le grand-angle. Touche la pièce à l’écran pour relancer le point si ton téléphone l’accepte.`;
-  }catch(e){
-    $('camStatus').textContent='erreur lecture';
-    alert('Caméra ouverte mais lecture impossible : '+e.message);
-  }
+  stopCamera();const id=camId;$('camOffText').textContent='Ouverture de la caméra…';$('camOffBtn').hidden=true;render();
+  const size={width:{ideal:1920},height:{ideal:1440},focusMode:{ideal:'continuous'},exposureMode:{ideal:'continuous'}};
+  const dev=localStorage.getItem(CAM_KEY)||'',tries=[];if(dev)tries.push({deviceId:{exact:dev},...size});
+  tries.push({facingMode:{ideal:facing},...size},true);let s=null,err=null;
+  for(const v of tries){try{s=await navigator.mediaDevices.getUserMedia({video:v,audio:false});break;}catch(e){err=e;if(e.name==='NotAllowedError')break;}
+    if(id!==camId)return;}
+  if(id!==camId||mode!=='cam'){s?.getTracks().forEach(t=>t.stop());return;}
+  $('camOffBtn').hidden=false;
+  if(!s){$('camOffText').textContent=err?.name==='NotAllowedError'?'La caméra est bloquée. Autorise-la dans les réglages du navigateur, ou passe en Manuel.':'Caméra indisponible. Réessaie, ou passe en Manuel.';render();return;}
+  try{video.srcObject=s;await video.play();}catch(e){if(id!==camId)return;}
+  if(id!==camId){s.getTracks().forEach(t=>t.stop());return;}
+  stream=s;$('camOffText').textContent='Caméra arrêtée.';
+  const track=s.getVideoTracks()[0],set=track.getSettings?.()||{};
+  track.addEventListener('ended',()=>{if(stream===s){stopCamera();render();}});
+  $('torchBtn').disabled=!track.getCapabilities?.().torch;
+  if(set.deviceId)try{localStorage.setItem(CAM_KEY,set.deviceId);}catch(e){}
+  listCameras();watchTilt();navigator.wakeLock?.request('screen').then(w=>{if(id===camId)wake=w;else w.release();}).catch(()=>{});
+  render();kick();
 }
-$('startCam').onclick=async()=>{
-  if(stream){stopStream();$('camPlaceholder').style.display='grid';$('camStatus').textContent='arrêtée';$('scanBtn').disabled=true;$('torchBtn').disabled=true;$('startCam').textContent='📷 Ouvrir la caméra';return;}
-  startCamera();
-};
-$('cameraSelect').onchange=e=>{
-  if(e.target.value)localStorage.setItem(CAM_KEY,e.target.value);
-  else localStorage.removeItem(CAM_KEY);
-  if(stream)startCamera();
-};
-$('flipCam').onclick=()=>{
-  facing=facing==='environment'?'user':'environment';
-  localStorage.removeItem(CAM_KEY);$('cameraSelect').value='';
-  if(stream)startCamera();
-  else $('camInfo').textContent='Prochaine ouverture : caméra '+(facing==='environment'?'arrière':'avant')+'.';
-};
-navigator.mediaDevices?.addEventListener?.('devicechange',listCameras);
-listCameras();
-$('video').addEventListener('click',async()=>{
-  const track=stream?.getVideoTracks()[0];if(!track)return;
-  try{
-    const caps=track.getCapabilities?.()||{},adv={};
-    if(caps.focusMode?.includes('single-shot'))adv.focusMode='single-shot';
-    else if(caps.focusMode?.includes('continuous'))adv.focusMode='continuous';
-    if(caps.exposureMode?.includes('continuous'))adv.exposureMode='continuous';
-    if(Object.keys(adv).length)await track.applyConstraints({advanced:[adv]});
-  }catch(e){/* focus tactile non supporté : les conseils 20-25 cm restent */}
-});
-$('torchBtn').onclick=async()=>{
-  const track=stream?.getVideoTracks()[0];if(!track)return;
-  const cur=track.getSettings().torch||false;
-  try{await track.applyConstraints({advanced:[{torch:!cur}]});}catch(e){alert('Torche non disponible sur cet appareil.');}
-};
+$('camOffBtn').onclick=startCamera;
+$('startCam').onclick=()=>{closeSheet();if(stream){clearReading();stopCamera();render();}else if(mode!=='cam')setMode('cam');else{clearReading();startCamera();}};
+$('flipCam').onclick=()=>{facing=facing==='environment'?'user':'environment';localStorage.removeItem(CAM_KEY);closeSheet();
+  if(mode!=='cam')setMode('cam');else{clearReading();startCamera();}};
+$('cameraSelect').onchange=e=>{e.target.value?localStorage.setItem(CAM_KEY,e.target.value):localStorage.removeItem(CAM_KEY);if(mode==='cam'){clearReading();startCamera();}};
+$('torchBtn').onclick=async()=>{const t=stream?.getVideoTracks()[0];if(!t)return;try{await t.applyConstraints({advanced:[{torch:!t.getSettings().torch}]});}catch(e){$('torchBtn').disabled=true;}};
+/* Retour dans l'app : le téléphone coupe la caméra en arrière-plan. */
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(stream&&frozen!=='photo'){stopCamera();resumeOnShow=true;}}
+  else if(resumeOnShow){resumeOnShow=false;if(mode==='cam')startCamera();}});
+let resumeOnShow=false;
 
-function captureCanvas(source,w,h){
-  const scale=Math.min(1,1000/Math.max(w,h)),c=document.createElement('canvas');
-  c.width=Math.round(w*scale);c.height=Math.round(h*scale);
-  c.getContext('2d',{willReadFrequently:true}).drawImage(source,0,0,c.width,c.height);return c;
-}
-/* Capteur d'inclinaison : une pièce plus loin paraît plus petite. Avec
-   l'angle du téléphone, on corrige. Sans capteur : on suppose bien au-dessus. */
-let orient=null,tiltOn=false;
+/* Inclinaison : corrige la perspective (voir detection.js). */
+let orient=null,tiltAsked=false;
 async function watchTilt(){
-  if(tiltOn||!window.DeviceOrientationEvent)return;tiltOn=true;
-  try{if(DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')return;}catch(e){return;}
-  addEventListener('deviceorientation',e=>{
-    if(e.beta==null||e.gamma==null)return;orient={beta:e.beta,gamma:e.gamma,t:Date.now()};
-    const tilt=currentTilt(),deg=tilt?Math.acos(Math.min(1,tilt.nz))*180/Math.PI:90,el=$('tiltInfo');
-    if(!stream){el.hidden=true;return;}
-    el.hidden=false;el.className='tiltInfo '+(deg<12?'ok':'bad');
-    el.textContent=deg<12?'✓ Bien au-dessus':`📐 Penché de ${Math.round(deg)}° : mets le téléphone à plat au-dessus`;
-  });
+  if(tiltAsked||!window.DeviceOrientationEvent)return;tiltAsked=true;
+  try{if(DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')return;}
+  catch(e){tiltAsked=false;return;} // iPhone : redemandé au prochain toucher
+  addEventListener('deviceorientation',e=>{if(e.beta!=null&&e.gamma!=null)orient={beta:e.beta,gamma:e.gamma,t:Date.now()};});
 }
-function currentTilt(){
-  if(facing!=='environment'||!orient||Date.now()-orient.t>1500)return null;
-  return CoinDetect.tiltFromOrientation(orient.beta,orient.gamma,screen.orientation?.angle??window.orientation??0);
+function currentTilt(){if(facing!=='environment'||!orient||Date.now()-orient.t>1500)return null;
+  return CoinDetect.tiltFromOrientation(orient.beta,orient.gamma,screen.orientation?.angle??window.orientation??0);}
+function tiltDeg(){if(frozen||facing!=='environment'||!orient||Date.now()-orient.t>1500)return 0;const t=currentTilt();return t?Math.acos(Math.min(1,t.nz))*180/Math.PI:90;}
+
+/* ---------- Analyse ---------- */
+let worker=null,jobs=new Map(),jobId=0;
+try{worker=new Worker('worker.js?v=11');
+  worker.onmessage=e=>{const j=jobs.get(e.data.id);if(!j)return;jobs.delete(e.data.id);e.data.error?j.no(new Error(e.data.error)):j.ok(e.data.r);};
+  worker.onerror=()=>{worker=null;for(const j of jobs.values())j.no(new Error('worker'));jobs.clear();};}catch(e){worker=null;}
+function detect(canvas,opt){
+  const {width:w,height:h}=canvas,data=canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
+  if(!worker)return Promise.resolve(CoinDetect.detect(data,w,h,opt));
+  return new Promise((ok,no)=>{const id=++jobId;jobs.set(id,{ok,no});worker.postMessage({id,buf:data.buffer,w,h,opt},[data.buffer]);});
+}
+/* On n'analyse que ce qui est visible dans le cadre : rien n'est compté hors écran. */
+function grab(){
+  const s=$('camPane').getBoundingClientRect(),vw=video.videoWidth,vh=video.videoHeight;if(!vw||!s.width||!s.height)return null;
+  const k=Math.max(s.width/vw,s.height/vh),sw=s.width/k,sh=s.height/k,z=Math.min(1,1000/Math.max(sw,sh)),c=document.createElement('canvas');
+  c.width=Math.round(sw*z);c.height=Math.round(sh*z);
+  c.getContext('2d',{willReadFrequently:true}).drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,c.width,c.height);
+  return {c,focal:.75*Math.max(vw,vh)*z};
+}
+const signature=r=>(r.hasRef?'R':'-')+r.partialCoins.length+':'+r.coins.map(c=>c.v??0).sort((a,b)=>a-b).join();
+let reads=[],epoch=0,running=false,once=false,lastFrame=null,lastThumb=null;
+const canScan=()=>mode==='cam'&&stream&&!frozen&&!dlg.open&&!document.hidden&&$('options').hidden&&(settings.autoScan||once);
+/* Boucle : une lecture n'est affichée que si deux images récentes sont
+   d'accord ; après trois désaccords, elle est affichée comme incertaine. */
+async function kick(){
+  if(running)return;running=true;
+  try{while(canScan()){
+    const e=epoch,g=grab();if(!g){await pause(150);continue;}
+    const r=await detect(g.c,{tilt:currentTilt(),focal:g.focal,live:true});
+    if(e===epoch&&!frozen&&mode==='cam'){
+      const sig=signature(r),same=reads.some(x=>x===sig);reads.push(sig);
+      if(same||reads.length>=4){if(!same)r.coins.forEach(c=>{if(!c.isRef)c.confidence=Math.min(c.confidence,.4);});
+        reads=[sig];apply(r,g.c);once=false;}
+    }
+    await pause(60);}
+  }catch(err){$('debugInfo').textContent='Erreur d’analyse : '+err.message;setTimeout(kick,800);}
+  finally{running=false;}
 }
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-function runDetect(canvas,tilt){
-  const w=canvas.width,h=canvas.height;
-  return CoinDetect.detect(canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data,w,h,{tilt});
-}
-const signature=r=>(r.hasRef?'R':'-')+r.partialCoins.length+':'+r.coins.map(c=>c.v??0).sort((a,b)=>a-b).join(',');
-/* Caméra : jusqu'à 3 images. Deux lectures identiques = retenu ; sinon la
-   lecture est affichée comme incertaine. */
-async function scanVideo(){
-  const v=$('video');if(busy||!stream||!v.videoWidth)return;
-  $('photoView').style.display='none';setStageAspect(v.videoWidth,v.videoHeight);
-  busy=true;const id=++scanId;$('scanBtn').disabled=true;$('scanBtn').textContent='⏳ Analyse…';
-  try{
-    const seen=[];let chosen=null;
-    for(let i=0;i<3&&!chosen;i++){
-      await pause(i?120:30);if(id!==scanId||!stream)return;
-      const tilt=currentTilt(),frame=captureCanvas(v,v.videoWidth,v.videoHeight),r=runDetect(frame,tilt),sig=signature(r);
-      const same=seen.find(o=>o.sig===sig);seen.push({r,sig,frame});
-      if(same)chosen=seen[seen.length-1];
-    }
-    if(id!==scanId)return;
-    if(!chosen){
-      chosen=seen.sort((a,b)=>(b.r.hasRef-a.r.hasRef)||b.r.coins.length-a.r.coins.length)[0];
-      chosen.r.coins.forEach(c=>{if(!c.isRef)c.confidence=Math.min(c.confidence,.4);});
-    }
-    showResult(chosen.r,chosen.frame);
-  }catch(e){$('debugInfo').textContent='Erreur analyse : '+e.message;}
-  finally{busy=false;$('scanBtn').textContent='🔎 Compter les pièces';$('scanBtn').disabled=!stream;}
-}
-function showResult(r,canvas){
-  lastFrame=canvas;sourceDims={w:canvas.width,h:canvas.height};lastDebug=r.debug;
-  coins=coins.filter(c=>c.source==='manuel').concat(r.coins);partialCoins=r.partialCoins;
-  tooFar=!!r.far;scanState=!r.coins.length?'none':r.hasRef?'ok':'noref';
-  $('debugInfo').textContent=`${APP_VERSION} · ${r.coins.length} pièce(s) · repère 1 € : ${r.hasRef?r.debug.ref+' px':'non trouvé'} · mesures : `+
-    (r.coins.filter(c=>c.mm).map(c=>`${DENOMS.find(d=>d.v===c.v).label}=${c.mm} mm (${Math.round(c.confidence*100)}%)`).join(', ')||'aucune');
+function apply(r,canvas){
+  /* même pièce au même endroit : certitude lissée, pour ne pas clignoter */
+  for(const c of r.coins){const o=coins.find(p=>p.v===c.v&&p.v!=null&&p.isRef===c.isRef&&Math.hypot(p.x-c.x,(p.y-c.y)*canvas.height/canvas.width)<c.r*.6);
+    if(o)c.confidence=.5*o.confidence+.5*c.confidence;}
+  /* sans 1 €, rien n'est mesurable : un message suffit, pas de cercles « ? » */
+  coins=r.hasRef?r.coins:[];partials=r.hasRef?r.partialCoins:[];tooFar=!!r.far;scan=!r.coins.length?'none':r.hasRef?'ok':'noref';
+  lastFrame=canvas;lastThumb=thumb(canvas);$('overlay').classList.remove('moved');
+  $('debugInfo').textContent=`${coins.length} pièce(s), repère ${r.hasRef?r.debug.ref+' px':'absent'}. `+
+    coins.filter(c=>c.mm&&!c.isRef).map(c=>`${coinName(c.v)} : ${c.mm} mm, sûr à ${Math.round(c.confidence*100)} %`).join(' ; ');
   render();
-  if(!r.coins.length)$('verdict').textContent='Aucune pièce vue. Rapproche-toi, image nette, bonne lumière, pièces à plat et séparées.';
 }
-$('scanBtn').onclick=scanVideo;
-$('photoInput').onchange=e=>{
-  const f=e.target.files[0];if(!f)return;
-  const img=new Image();img.onload=()=>{
-    scanId++;clearInterval(autoTimer);autoTimer=null;$('autoScan').checked=false;
-    setStageAspect(img.naturalWidth,img.naturalHeight);
-    const canvas=captureCanvas(img,img.naturalWidth,img.naturalHeight),ph=$('photoView');
-    ph.src=canvas.toDataURL('image/jpeg',.9);ph.style.display='block';$('camPlaceholder').style.display='none';
-    showResult(runDetect(canvas,null),canvas);URL.revokeObjectURL(img.src);};
-  img.src=URL.createObjectURL(f);e.target.value='';
+/* Téléphone ou pièces déplacés depuis l'analyse : les cercles s'effacent. */
+const tc=document.createElement('canvas');tc.width=24;tc.height=32;
+function thumb(src){const g=tc.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0,24,32);const d=g.getImageData(0,0,24,32).data,o=[];for(let i=0;i<d.length;i+=4)o.push((d[i]+d[i+1]+d[i+2])/3);return o;}
+setInterval(()=>{if(mode!=='cam'||!stream||frozen||!lastThumb||!coins.length||document.hidden)return;
+  const g=grab();if(!g)return;const t=thumb(g.c),m=sum(t)/t.length-sum(lastThumb)/t.length;
+  $('overlay').classList.toggle('moved',sum(t.map((v,i)=>Math.abs(v-lastThumb[i]-m)))/t.length>11);},300);
+function scanNow(){closeSheet();if(!stream)return;if(frozen)clearReading();reads=[];once=true;render();kick();}
+$('scanBtn').onclick=$('scanOpt').onclick=scanNow;
+$('resumeBtn').onclick=()=>{clearReading();render();if(stream){once=!settings.autoScan;kick();}else startCamera();};
+$('photoInput').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;closeSheet();resumeOnShow=false;
+  if(mode!=='cam')setMode('cam');
+  let b;try{b=await createImageBitmap(f);}catch(err){$('debugInfo').textContent='Photo illisible.';return;}
+  clearReading();const z=Math.min(1,1000/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=Math.round(b.width*z);c.height=Math.round(b.height*z);
+  c.getContext('2d',{willReadFrequently:true}).drawImage(b,0,0,c.width,c.height);b.close();
+  frozen='photo';lastFrame=c;$('photoView').src=c.toDataURL('image/jpeg',.9);$('photoView').hidden=false;render();
+  const r=await detect(c,{});if(frozen==='photo'&&lastFrame===c)apply(r,c);
 };
-$('autoScan').onchange=e=>{
-  clearInterval(autoTimer);autoTimer=null;
-  if(e.target.checked)autoTimer=setInterval(scanVideo,2500);
-};
-function drawOverlay(){
-  /* v7 : mesurer le canvas lui-même (pas le parent) — si la scène a été
-     redimensionnée après le comptage (rotation, barre d'adresse Android,
-     changement d'objectif), les cercles suivent la zone réellement peinte. */
-  const c=$('overlay'),stage=c.getBoundingClientRect();
-  if(!stage.width||!stage.height)return;
-  c.width=Math.round(stage.width*devicePixelRatio);
-  c.height=Math.round(stage.height*devicePixelRatio);
-  const ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
-  /* Zone réellement affichée (object-fit:contain) : sans elle, vidéo
-     portrait = cercles décalés dans les bandes noires (capture 13h48). */
-  const rect=CoinDetect.containRect(stage.width,stage.height,sourceDims.w,sourceDims.h);
-  const dpr=devicePixelRatio;
-  ctx.lineWidth=4*dpr;ctx.font=`bold ${18*dpr}px system-ui`;ctx.textAlign='center';
-  for(const coin of partialCoins){
-    const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
-    ctx.strokeStyle='#ff7043';ctx.setLineDash([10*dpr,8*dpr]);
-    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle='#7a2d00';const label='⚠ bord';
-    const tw=ctx.measureText(label).width+16*dpr;
-    const lx=Math.min(Math.max(x,tw/2+2),c.width-tw/2-2);
-    const ly=Math.min(Math.max(y+r+4*dpr,2),c.height-30*dpr);
-    ctx.fillRect(lx-tw/2,ly,tw,26*dpr);
-    ctx.fillStyle='white';ctx.fillText(label,lx,ly+19*dpr);
-  }
-  for(const coin of coins.filter(x=>x.source==='camera')){
-    const x=(rect.x+coin.x*rect.w)*dpr,y=(rect.y+coin.y*rect.h)*dpr,r=coin.r*rect.w*dpr;
-    const doute=isDoubt(coin);
-    ctx.strokeStyle=coin.isRef?'#35a7ff':doute?'#ffb020':'#22ff88';
-    ctx.beginPath();ctx.ellipse(x,y,r,(coin.ry??coin.r)*rect.w*dpr,coin.th||0,0,7);ctx.stroke();
-    ctx.fillStyle=coin.isRef?'#0b3f6b':doute?'#7a4d00':'#0b3d2e';
-    const label=coin.v==null?'?':(DENOMS.find(d=>d.v===coin.v).label+(coin.isRef?' repère':doute?' ?':''));
-    const tw=ctx.measureText(label).width+16*dpr;
-    const lx=Math.min(Math.max(x,tw/2+2),c.width-tw/2-2);
-    const ly=Math.max(y-r-30*dpr,2);
-    ctx.fillRect(lx-tw/2,ly,tw,26*dpr);
-    ctx.fillStyle='white';ctx.fillText(label,lx,ly+19*dpr);
-  }
-}
+
+/* ---------- Corriger une pièce au toucher ---------- */
+let picked=null;
 $('overlay').onclick=e=>{
-  const el=e.target,rectEl=el.getBoundingClientRect();
-  const rect=CoinDetect.containRect(rectEl.width,rectEl.height,sourceDims.w,sourceDims.h);
-  const sx=((e.clientX-rectEl.left)-rect.x)/rect.w;
-  const sy=((e.clientY-rectEl.top)-rect.y)/rect.h;
-  let best=-1,bd=1e9;
-  coins.forEach((c,i)=>{if(c.source!=='camera')return;
-    const d=Math.hypot((c.x-sx)*sourceDims.w,(c.y-sy)*sourceDims.h);
-    if(d<bd){bd=d;best=i;}});
-  if(best>=0&&bd<coins[best].r*sourceDims.w*1.4)cycleCoin(best);
+  if(!$('billPop').hidden){closePops();render();return;}
+  const s=$('overlay').getBoundingClientRect(),v=viewRect(),x=e.clientX-s.left-v.x,y=e.clientY-s.top-v.y;let best=null,bd=1e9;
+  if(!$('overlay').classList.contains('moved'))for(const c of coins){const d=Math.hypot(c.x*v.w-x,c.y*v.h-y);if(d<bd){bd=d;best=c;}}
+  if(!best||bd>Math.max(26,best.r*v.w*1.2)){refocus();return;}
+  picked=best;if(!frozen)freeze();
+  $('pickerTitle').textContent=best.isRef?'Repère 1 €. Autre pièce ?':'Quelle pièce est-ce ?';
+  for(const b of $('pickerCoins').children)b.classList.toggle('current',+b.dataset.pick===best.v);
+  closePops();$('picker').classList.toggle('top',best.y*v.h+v.y>s.height*.5);$('picker').hidden=false;render();
 };
-window.addEventListener('resize',drawOverlay);
-window.addEventListener('orientationchange',()=>setTimeout(drawOverlay,150));
-/* Scène redimensionnée (barre d'adresse, objectif, rotation) : repeindre.
-   Vidéo qui change de résolution en cours de flux (Android caméra 2) :
-   réaligner le format de scène sur les vraies dimensions. */
-if(window.ResizeObserver)new ResizeObserver(()=>drawOverlay())
-  .observe($('overlay').parentElement);
-$('video').addEventListener('resize',()=>{
-  if($('video').videoWidth)setStageAspect($('video').videoWidth,$('video').videoHeight);
-  drawOverlay();
-});
+/* L'image analysée reste affichée pendant la correction : cercles et pièces
+   correspondent, même si le téléphone bouge. */
+function freeze(){frozen='edit';epoch++;$('photoView').src=lastFrame.toDataURL('image/jpeg',.85);$('photoView').hidden=false;}
+for(const v of COIN_ORDER){const b=document.createElement('button');b.type='button';b.className='coin v'+v+' '+DENOMS.find(d=>d.v===v).family;b.dataset.pick=v;b.textContent=coinName(v);
+  b.onclick=()=>{if(!picked)return;
+    if(picked.isRef&&v!==100){ // le repère était faux : les autres mesures ne valent plus rien
+      picked.isRef=false;coins.forEach(c=>{if(!c.fixed)c.v=null;});}
+    picked.v=v;picked.fixed=true;closePops();render();};$('pickerCoins').append(b);}
+$('pickerDrop').onclick=()=>{const ref=picked?.isRef;coins=coins.filter(c=>c!==picked);if(ref)coins.forEach(c=>{if(!c.fixed)c.v=null;});closePops();render();};
+$('pickerClose').onclick=()=>{closePops();render();};
+async function refocus(){const t=stream?.getVideoTracks()[0];if(!t)return;
+  try{const c=t.getCapabilities?.()||{},m=c.focusMode?.includes('single-shot')?'single-shot':c.focusMode?.includes('continuous')?'continuous':null;if(m)await t.applyConstraints({advanced:[{focusMode:m}]});}catch(e){}}
 
+/* ---------- Exemple, installation, mise à jour ---------- */
 $('datasetBtn').onclick=()=>{
-  if(!lastFrame){alert('Compte d’abord une photo ou une image caméra, corrige les valeurs, puis télécharge.');return;}
-  const a=document.createElement('a');a.href=lastFrame.toDataURL('image/jpeg',.92);a.download=`pieces-${Date.now()}.jpg`;a.click();
-  const meta={created:new Date().toISOString(),coins:coins.map(c=>({value_cents:c.v,x:c.x??null,y:c.y??null,r:c.r??null,source:c.source,isRef:!!c.isRef}))};
-  const b=document.createElement('a');b.href=URL.createObjectURL(new Blob([JSON.stringify(meta,null,2)],{type:'application/json'}));b.download=`pieces-${Date.now()}.json`;b.click();
+  if(!lastFrame){$('debugInfo').textContent='Compte d’abord des pièces, puis télécharge.';return;}
+  const save=(href,name)=>{const a=document.createElement('a');a.href=href;a.download=name;a.click();},n='pieces-'+Date.now();
+  save(lastFrame.toDataURL('image/jpeg',.92),n+'.jpg');
+  const meta={created:new Date().toISOString(),version:APP_VERSION,coins:coins.map(c=>({value_cents:c.v,x:c.x,y:c.y,r:c.r,mm:c.mm??null,isRef:!!c.isRef,corrected:!!c.fixed}))};
+  save(URL.createObjectURL(new Blob([JSON.stringify(meta,null,2)],{type:'application/json'})),n+'.json');
 };
-
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;$('installBtn').hidden=false;});
-$('installBtn').onclick=async()=>{deferredInstall?.prompt();};
-/* Mise à jour forcée : SW network-first + updateViaCache none + rechargement
-   unique quand le nouveau SW prend la main. Fini l'ancienne version servie
-   en silence depuis le cache (capture 13h48). */
+let deferredInstall=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;$('installBtn').hidden=false;});
+$('installBtn').onclick=()=>deferredInstall?.prompt();
+$('appVersion').textContent=APP_VERSION;
 if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v=10',{updateViaCache:'none'})
-    .then(reg=>reg.update()).catch(()=>{});
-  navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    try{
-      if(sessionStorage.getItem('caisseReloadedFor')!==APP_VERSION){
-        sessionStorage.setItem('caisseReloadedFor',APP_VERSION);
-        location.reload();
-      }
-    }catch(e){}
-  });
+  const hadSW=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js?v=11',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{ // jamais pendant un client
+    if(hadSW&&target==null&&!dlg.open&&!manual.length)location.reload();else if(hadSW)$('updateBtn').hidden=false;});
 }
-fetch('version.json?ts='+Date.now(),{cache:'no-store'})
-  .then(r=>r.json())
-  .then(v=>{if(v.version&&v.version!==APP_VERSION)$('updateBanner').hidden=false;})
-  .catch(()=>{});
-$('updateBtn').onclick=async()=>{
-  try{
-    const ks=await caches.keys();
-    await Promise.all(ks.map(k=>caches.delete(k)));
-    const reg=await navigator.serviceWorker?.getRegistration();
-    await reg?.update();
-  }catch(e){}
-  location.reload();
-};
+fetch('version.json?ts='+Date.now(),{cache:'no-store'}).then(r=>r.json()).then(v=>{if(v.version&&v.version!==APP_VERSION)$('updateBtn').hidden=false;}).catch(()=>{});
+$('updateBtn').onclick=async()=>{try{for(const k of await caches.keys())await caches.delete(k);await (await navigator.serviceWorker?.getRegistration())?.update();}catch(e){}location.reload();};
 
-render();
+new ResizeObserver(()=>{if(!frozen&&coins.length){epoch++;reads=[];coins=[];partials=[];scan='idle';render();}else drawOverlay();}).observe($('camPane'));
+/* reprise de la boucle après la fermeture des options */
+new MutationObserver(()=>kick()).observe($('options'),{attributes:true,attributeFilter:['hidden']});
+render();startCamera();

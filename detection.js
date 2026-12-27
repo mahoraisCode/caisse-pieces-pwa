@@ -47,18 +47,19 @@ function houghSeeds(G,minR,maxR){
   const {gx,gy,mag,w,h}=G,thr=Math.max(3,percentile(mag,0.88)),seeds=[];
   const bands=[];for(let r=minR;r<maxR;r*=1.6)bands.push([r,Math.min(maxR,r*1.75)]);
   for(const [r0,r1] of bands){
-    const acc=new Float32Array(w*h);
+    const acc=new Float32Array(w*h),nr=Math.floor(r1-r0)+1,wt=new Float32Array(nr);for(let i=0;i<nr;i++)wt[i]=1/(r0+i);
     for(let y=1;y<h-1;y++)for(let x=1,p=y*w+1;x<w-1;x++,p++){
       const m=mag[p];if(m<thr)continue;const dx=gx[p]/m,dy=gy[p]/m;
-      for(let s=-1;s<=1;s+=2)for(let r=r0;r<=r1;r++){
-        const X=Math.round(x+s*dx*r),Y=Math.round(y+s*dy*r);
-        if(X>=0&&Y>=0&&X<w&&Y<h)acc[Y*w+X]+=1/r;}}
+      for(let s=-1;s<=1;s+=2){const sx=s*dx,sy=s*dy;let X=x+.5+sx*r0,Y=y+.5+sy*r0;
+        for(let i=0;i<nr;i++,X+=sx,Y+=sy){if(X<0||Y<0||X>=w||Y>=h)break; // sorti : ne revient pas
+          acc[(Y|0)*w+(X|0)]+=wt[i];}}}
     // lissage 5x5 separable
     const t=new Float32Array(w*h),a=new Float32Array(w*h);
     for(let y=0;y<h;y++)for(let x=2;x<w-2;x++){const p=y*w+x;t[p]=acc[p-2]+acc[p-1]+acc[p]+acc[p+1]+acc[p+2];}
     for(let y=2;y<h-2;y++)for(let x=0;x<w;x++){const p=y*w+x;a[p]=t[p-2*w]+t[p-w]+t[p]+t[p+w]+t[p+2*w];}
     const peaks=[],R=Math.max(3,Math.round(r0*0.45));
-    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){const v=a[y*w+x];if(v<1.2)continue;let ok=true;
+    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){const p0=y*w+x,v=a[p0];if(v<1.2)continue;
+      if(a[p0-1]>=v||a[p0+1]>v||a[p0-w]>=v||a[p0+w]>v)continue;let ok=true; // pré-tri : la plupart s'arrêtent ici
       for(let j=-R;j<=R&&ok;j+=1)for(let i=-R;i<=R;i+=1){const X=x+i,Y=y+j;if(X<0||Y<0||X>=w||Y>=h)continue;
         const q=a[Y*w+X];if(q>v||(q===v&&(j<0||(j===0&&i<0)))){ok=false;break;}}
       if(ok)peaks.push({x,y,v,r0,r1});}
@@ -104,7 +105,8 @@ function radiiAt(G,x,y,r0,r1,T){
 }
 function support(G,e,T,tol){let ok=0,n=0,str=0;const pts=[];
   for(let i=0;i<RAYS;i++){const R=ellR(e,COS[i],SIN[i]);let best=-1,br=0;const d=Math.max(1.2,R*tol);let inside=false;
-    for(let t=-d;t<=d+.01;t+=0.5){const v=radial(G,e.cx+COS[i]*(R+t),e.cy+SIN[i]*(R+t),COS[i],SIN[i]);if(v<0)continue;inside=true;
+    const co=COS[i],si=SIN[i];
+    for(let t=-d;t<=d+.01;t+=0.5){const v=radial(G,e.cx+co*(R+t),e.cy+si*(R+t),co,si);if(v<0)continue;inside=true;
       const q=v*(1-0.35*Math.abs(t)/d);if(q>best){best=q;br=R+t;}}
     if(!inside)continue;n++;const q=Math.min(1,best/T);str+=q;if(q>0.45){ok++;pts.push({x:e.cx+COS[i]*br,y:e.cy+SIN[i]*br,w:q,i});}}
   return {s:n?str/n:0,frac:n?ok/n:0,vis:n/RAYS,pts};}
@@ -124,7 +126,8 @@ function findCoins(data,w,h,opt){
   const Ts=Math.max(6,percentile(Gs.mag,0.93)),T=Math.max(5,percentile(G.mag,0.93));
   const seeds=houghSeeds(Gs,Math.max(6,minR/k),maxR/k),cand=[];
   for(const q of seeds)for(const o of radiiAt(Gs,q.x,q.y,Math.max(5,q.r0*0.85),q.r1*1.1,Ts)){
-    const e=refine(G,(q.x+.5)*k,(q.y+.5)*k,o.r*k,T);
+    const X=(q.x+.5)*k,Y=(q.y+.5)*k,R=o.r*k;
+    const e=refine(G,X,Y,R,T);
     if(e.a<minR||e.a>maxR*1.1||e.frac<0.5||e.s<0.42||e.vis<0.45)continue;cand.push(e);}
   // regroupe les ellipses concentriques : garder la plus grande bien soutenue
   cand.sort((p,q)=>q.s*q.frac-p.s*p.frac);const kept=[];
@@ -210,14 +213,14 @@ function denomCost(c,mm,d){
 /* Le capteur d'inclinaison donne la normale de la table dans le repère image
    (nx vers la droite, ny vers le haut, nz vers l'objectif) : une pièce plus
    loin paraît plus petite, on remet tout à la distance de la 1 €. */
-function depthScale(tilt,w,h){if(!tilt)return ()=>1;const f=.75*Math.max(w,h);
+function depthScale(tilt,w,h,focal){if(!tilt)return ()=>1;const f=focal||.75*Math.max(w,h);
   return (x,y)=>Math.max(.3,tilt.nz-tilt.nx*(x-w/2)/f+tilt.ny*(y-h/2)/f);}
 function tiltFromOrientation(beta,gamma,angle){
   const b=beta*Math.PI/180,g=gamma*Math.PI/180;let x=-Math.cos(b)*Math.sin(g),y=Math.sin(b);const z=Math.cos(b)*Math.cos(g);
   const a=((angle||0)%360+360)%360;if(a===90)[x,y]=[-y,x];else if(a===180)[x,y]=[-x,-y];else if(a===270)[x,y]=[y,-x];
   return z>.5?{nx:x,ny:y,nz:z}:null;}
 function solve(ref,coins,opt){
-  const {w,h,tilt}=opt,sc=depthScale(tilt,w,h);let best=null;
+  const {w,h,tilt}=opt,sc=depthScale(tilt,w,h,opt.focal);let best=null;
   for(const c of coins)c.hue=c.gb-c.rg-(ref.inn[1]-ref.inn[0])*.5;
   /* e = erreur commune de mesure de la 1 € (ombre, tranche visible) : la
      cohérence des autres pièces entre elles permet de la corriger */
@@ -237,9 +240,13 @@ function solve(ref,coins,opt){
    petit, avec la 1 € comme plancher (la 1 c fait 0,70 fois la 1 €). */
 function detect(data,w,h,options){
   const side=Math.min(w,h),run=minR=>detectOnce(data,w,h,Object.assign({},options,{minR}));
-  const refR=r=>r.hasRef?r.debug.ref/2:0,first=run(side*.034),a=refR(first);
+  const refR=r=>r.hasRef?r.debug.ref/2:0;
+  const first=run(side*.034),a=refR(first);
   if(a*.6>=side*.034)return first;
   if(a)return run(Math.max(side*.018,a*.6));
+  /* en continu : pas de recherche plus petite. Une 1 € si petite serait trop
+     loin pour mesurer, et le fond peut imiter une minuscule 1 €. */
+  if(options&&options.live)return first;
   const far=run(side*.02),b=refR(far);
   if(!b||b>side*.075)return first;
   return run(Math.max(side*.018,b*.6));
@@ -288,5 +295,5 @@ function containRect(stageW,stageH,srcW,srcH){
   return {x:(stageW-w)/2,y:(stageH-h)/2,w,h,scale};}
 const api={DENOMS,REF_MM,detect,containRect,tiltFromOrientation,_p:{PRM,FILT,solve}};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
-root.CoinDetect=api;
+root.CoinDetect=api; // page ou worker
 })(typeof window!=='undefined'?window:globalThis);
