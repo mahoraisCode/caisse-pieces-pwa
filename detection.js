@@ -1,712 +1,292 @@
-/* Détection pièces euros v9.2 — vision classique + calibration guidée par l'utilisateur.
-   Pourquoi pas OCR : chiffres en relief, même couleur que la pièce, orientation
-   aléatoire, reflets métalliques, faces nationales variées => OCR navigateur
-   lourd et faux. À la place : l'utilisateur pose chaque pièce seule une fois,
-   l'app mémorise son empreinte (couleur centre/anneau, contraste, texture,
-   taille) sous SA lumière, SON téléphone, SON comptoir, puis compare.
-   10/20/50c = même alliage doré : seul le diamètre les sépare (19,75/22,25/
-   24,25 mm), d'où taille relative dans la scène + distance régulière.
-   Partagé navigateur + Node (tests). */
+/* Détection pièces euros v10 — la pièce de 1 € sert de règle.
+   Le téléphone bouge : la taille en pixels ne veut rien dire seule. La 1 €
+   (centre argenté, anneau doré) se reconnaît à ses deux couleurs, sans
+   connaître l'échelle. Son diamètre officiel (23,25 mm) donne donc l'échelle
+   de CHAQUE photo, et toutes les autres pièces se mesurent en millimètres.
+   Sans 1 € visible : valeur inconnue (v:null), jamais une valeur inventée.
+   Étapes : contours -> centres (Hough) -> ellipses -> tri -> repère 1 € ->
+   mesure fine -> valeur (taille + couleur). Partagé navigateur + Node. */
 (function(root){
 'use strict';
+/* Diamètres officiels : BCE, https://www.ecb.europa.eu/euro/coins/common/html/index.en.html */
 const DENOMS=[
  {v:200,label:'2 €',d:25.75,family:'bi'},{v:100,label:'1 €',d:23.25,family:'bi'},
  {v:50,label:'50 c',d:24.25,family:'gold'},{v:20,label:'20 c',d:22.25,family:'gold'},
  {v:10,label:'10 c',d:19.75,family:'gold'},{v:5,label:'5 c',d:21.25,family:'copper'},
  {v:2,label:'2 c',d:18.75,family:'copper'},{v:1,label:'1 c',d:16.25,family:'copper'}];
-
-function median(a){a.sort((x,y)=>x-y);return a[a.length>>1]||0;}
-function borderBackground(data,w,h){
-  const rs=[],gs=[],bs=[],step=Math.max(1,Math.floor(Math.min(w,h)/60));
-  const push=(x,y)=>{const i=(y*w+x)*4;rs.push(data[i]);gs.push(data[i+1]);bs.push(data[i+2]);};
-  for(let x=0;x<w;x+=step){push(x,0);push(x,1);push(x,h-1);push(x,h-2);}
-  for(let y=0;y<h;y+=step){push(0,y);push(1,y);push(w-1,y);push(w-2,y);}
-  return [median(rs),median(gs),median(bs)];
-}
-function otsu(hist,total){
-  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
-  let sumB=0,wB=0,best=0,thr=127;
-  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=total-wB;if(!wF)break;
-    sumB+=i*hist[i];const mB=sumB/wB,mF=(sum-sumB)/wF,between=wB*wF*(mB-mF)*(mB-mF);
-    if(between>best){best=between;thr=i;}}
-  return thr;
-}
-function dilate(mask,w,h){
-  const out=new Uint8Array(mask);
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=y*w+x;if(mask[p])continue;
-    if((x&&mask[p-1])||(x<w-1&&mask[p+1])||(y&&mask[p-w])||(y<h-1&&mask[p+w]))out[p]=1;}
-  return out;
-}
-function erode(mask,w,h){
-  const out=new Uint8Array(mask);
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=y*w+x;if(!mask[p])continue;
-    if(!x||!y||x===w-1||y===h-1||!mask[p-1]||!mask[p+1]||!mask[p-w]||!mask[p+w])out[p]=0;}
-  return out;
-}
-function fillHoles(mask,w,h){
-  const seen=new Uint8Array(w*h),stack=[];
-  const seed=p=>{if(!mask[p]&&!seen[p]){seen[p]=1;stack.push(p);}};
-  for(let x=0;x<w;x++){seed(x);seed((h-1)*w+x);}
-  for(let y=0;y<h;y++){seed(y*w);seed(y*w+w-1);}
-  while(stack.length){const p=stack.pop(),x=p%w,y=(p/w)|0;
-    if(x)seed(p-1);if(x<w-1)seed(p+1);if(y)seed(p-w);if(y<h-1)seed(p+w);}
-  const out=new Uint8Array(mask);
-  for(let p=0;p<w*h;p++)if(!mask[p]&&!seen[p])out[p]=1;
-  return out;
-}
-function classifyFamily(r,g,b){
-  const mx=Math.max(r,g,b),mn=Math.min(r,g,b),sat=mx-mn;
-  if(sat<34)return 'bi';
-  if(r>g*1.45&&g>=b*1.05)return 'copper';
-  if(r>=g&&g>b*1.12)return 'gold';
-  return sat<55?'bi':'gold';
-}
-const chroma=(r,g,b)=>{const s=Math.max(r+g+b,1);return [r/s,g/s,b/s];};
-const lumOf=(r,g,b)=>.299*r+.587*g+.114*b;
-/* Flou 3x3 (2 passes) : casse les veines fines du bois avant seuillage.
-   Sans lui, chaque veine claire devient une « pièce » minuscule (test Mou
-   22 déc. : 35 faux positifs 1 € sur bois veiné, 1 vraie pièce de 50 c). */
-function boxBlur(data,w,h,passes){
-  let src=new Uint8ClampedArray(data);
-  for(let pass=0;pass<passes;pass++){
-    const tmp=new Uint8ClampedArray(src),out=new Uint8ClampedArray(src);
-    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;
-      const xl=Math.max(x-1,0)*4,xr=Math.min(x+1,w-1)*4,yi=y*w*4;
-      for(let c=0;c<3;c++)tmp[i+c]=(src[yi+xl+c]+2*src[i+c]+src[yi+xr+c])/4;}
-    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;
-      const yu=Math.max(y-1,0)*w*4,yd=Math.min(y+1,h-1)*w*4,xi=x*4;
-      for(let c=0;c<3;c++)out[i+c]=(tmp[yu+xi+c]+2*tmp[i+c]+tmp[yd+xi+c])/4;}
-    src=out;
+const REF_MM=23.25;
+const median=a=>{const b=[...a].sort((x,y)=>x-y);return b.length?b[b.length>>1]:0;};
+/* ---------- 1. Contours ---------- */
+function gradients(data,w,h){
+  // flou binomial 3x3 puis Sobel ; on garde le canal de plus fort gradient
+  const n=w*h,gx=new Float32Array(n),gy=new Float32Array(n),mag=new Float32Array(n);
+  const a=new Float32Array(n),b=new Float32Array(n);
+  for(let c=0;c<3;c++){
+    for(let y=0;y<h;y++){const o=y*w;for(let x=0;x<w;x++){const p=o+x,l=x?p-1:p,r=x<w-1?p+1:p;
+      a[p]=(data[l*4+c]+2*data[p*4+c]+data[r*4+c])/4;}}
+    for(let y=0;y<h;y++){const o=y*w,u=y?-w:0,d=y<h-1?w:0;for(let x=0;x<w;x++){const p=o+x;b[p]=(a[p+u]+2*a[p]+a[p+d])/4;}}
+    for(let y=1;y<h-1;y++)for(let x=1,p=y*w+1;x<w-1;x++,p++){
+      const X=(b[p-w+1]+2*b[p+1]+b[p+w+1]-b[p-w-1]-2*b[p-1]-b[p+w-1])/8;
+      const Y=(b[p+w-1]+2*b[p+w]+b[p+w+1]-b[p-w-1]-2*b[p-w]-b[p-w+1])/8;
+      const m=X*X+Y*Y;if(m>mag[p]){mag[p]=m;gx[p]=X;gy[p]=Y;}}
   }
-  return src;
+  for(let p=0;p<n;p++)mag[p]=Math.sqrt(mag[p]);
+  return {gx,gy,mag,w,h};
 }
-/* Contraste de bord : couleur médiane anneau intérieur (0,88R) vs anneau
-   extérieur (1,18R). Une vraie pièce tranche sur le fond ; un bout de veine
-   de bois a presque la même couleur dedans et dehors. */
-function edgeContrast(data,w,h,cx,cy,radius){
-  const inn=[[],[],[]],out=[[],[],[]];
-  for(let a=0;a<72;a++){
-    const t=a/72*Math.PI*2,cos=Math.cos(t),sin=Math.sin(t);
-    const xi=Math.round(cx+cos*radius*0.88),yi=Math.round(cy+sin*radius*0.88);
-    const xo=Math.round(cx+cos*radius*1.18),yo=Math.round(cy+sin*radius*1.18);
-    if(xi>=0&&yi>=0&&xi<w&&yi<h){const i=(yi*w+xi)*4;inn[0].push(data[i]);inn[1].push(data[i+1]);inn[2].push(data[i+2]);}
-    if(xo>=0&&yo>=0&&xo<w&&yo<h){const i=(yo*w+xo)*4;out[0].push(data[i]);out[1].push(data[i+1]);out[2].push(data[i+2]);}
-  }
-  if(inn[0].length<20||out[0].length<20)return 0;
-  const mi=inn.map(median),mo=out.map(median);
-  return Math.hypot(mi[0]-mo[0],mi[1]-mo[1],mi[2]-mo[2]);
+function shrink(data,w,h,k){
+  const W=Math.floor(w/k),H=Math.floor(h/k),out=new Uint8ClampedArray(W*H*4);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++)for(let c=0;c<3;c++){let s=0;
+    for(let j=0;j<k;j++)for(let i=0;i<k;i++)s+=data[((y*k+j)*w+x*k+i)*4+c];out[(y*W+x)*4+c]=s/(k*k);}
+  return {data:out,w:W,h:H};
 }
-
-/* Recentrage du cercle (capture Mou 14h01, caméra 2 sombre/floue) :
-   l'ombre mange le côté gauche des pièces, le masque ne garde que la partie
-   claire => bbox tronquée, cercle décalé à droite, diamètre sous-estimé,
-   20c lue 50c. On cherche, autour du centroïde du masque, le cercle
-   (centre ±18 % R, rayon 0,92–1,20 R) qui maximise contraste de bord +
-   saturation dorée intérieure. Le vrai bord tranche même dans l'ombre. */
-function interiorGold(data,w,h,cx,cy,radius){
-  let s=0,n=0;
-  for(let gy=-4;gy<=4;gy++)for(let gx=-4;gx<=4;gx++){
-    if(gx*gx+gy*gy>16)continue;
-    const x=Math.round(cx+gx*radius/5),y=Math.round(cy+gy*radius/5);
-    if(x<0||y<0||x>=w||y>=h)continue;
-    const i=(y*w+x)*4;s+=(data[i]-data[i+2])+(data[i+1]-data[i+2]);n++;
+function percentile(arr,q){const hist=new Uint32Array(1024);let n=0;
+  for(let i=0;i<arr.length;i+=3){hist[Math.min(1023,(arr[i]*8)|0)]++;n++;}
+  let s=0;for(let i=0;i<1024;i++){s+=hist[i];if(s>=n*q)return i/8;}return 128;}
+/* Centres possibles : chaque point de contour vote le long de son gradient. */
+function houghSeeds(G,minR,maxR){
+  const {gx,gy,mag,w,h}=G,thr=Math.max(3,percentile(mag,0.88)),seeds=[];
+  const bands=[];for(let r=minR;r<maxR;r*=1.6)bands.push([r,Math.min(maxR,r*1.75)]);
+  for(const [r0,r1] of bands){
+    const acc=new Float32Array(w*h);
+    for(let y=1;y<h-1;y++)for(let x=1,p=y*w+1;x<w-1;x++,p++){
+      const m=mag[p];if(m<thr)continue;const dx=gx[p]/m,dy=gy[p]/m;
+      for(let s=-1;s<=1;s+=2)for(let r=r0;r<=r1;r++){
+        const X=Math.round(x+s*dx*r),Y=Math.round(y+s*dy*r);
+        if(X>=0&&Y>=0&&X<w&&Y<h)acc[Y*w+X]+=1/r;}}
+    // lissage 5x5 separable
+    const t=new Float32Array(w*h),a=new Float32Array(w*h);
+    for(let y=0;y<h;y++)for(let x=2;x<w-2;x++){const p=y*w+x;t[p]=acc[p-2]+acc[p-1]+acc[p]+acc[p+1]+acc[p+2];}
+    for(let y=2;y<h-2;y++)for(let x=0;x<w;x++){const p=y*w+x;a[p]=t[p-2*w]+t[p-w]+t[p]+t[p+w]+t[p+2*w];}
+    const peaks=[],R=Math.max(3,Math.round(r0*0.45));
+    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){const v=a[y*w+x];if(v<1.2)continue;let ok=true;
+      for(let j=-R;j<=R&&ok;j+=1)for(let i=-R;i<=R;i+=1){const X=x+i,Y=y+j;if(X<0||Y<0||X>=w||Y>=h)continue;
+        const q=a[Y*w+X];if(q>v||(q===v&&(j<0||(j===0&&i<0)))){ok=false;break;}}
+      if(ok)peaks.push({x,y,v,r0,r1});}
+    peaks.sort((p,q)=>q.v-p.v);seeds.push(...peaks.slice(0,26));
   }
-  return n?s/n:0;
+  return seeds;
 }
-function refineCircle(data,w,h,cx,cy,radius,split){
-  const maxShift=radius*(split?0.10:0.18);
-  const baseScore=edgeContrast(data,w,h,cx,cy,radius)
-    +interiorGold(data,w,h,cx,cy,radius)*0.55;
-  let best={cx,cy,r:radius,score:baseScore};
-  for(const rs of [0.97,1,1.05,1.10,1.16]){
-    const r=radius*rs;
-    for(let dy=-maxShift;dy<=maxShift+1;dy+=Math.max(2,radius*0.06))
-    for(let dx=-maxShift;dx<=maxShift+1;dx+=Math.max(2,radius*0.06)){
-      const x=cx+dx,y=cy+dy;
-      if(x-r<1||y-r<1||x+r>=w-1||y+r>=h-1)continue;
-      const score=edgeContrast(data,w,h,x,y,r)+interiorGold(data,w,h,x,y,r)*0.55
-        -Math.hypot(dx,dy)*0.8-Math.abs(rs-1)*r*1.2;
-      if(score>best.score)best={cx:x,cy:y,r,score};
-    }
-  }
-  /* Garde-fou : ne bouger que si le gain est net, sinon le recentrage
-     dégrade les cas propres (régressions synthétiques v7). */
-  return best.score>baseScore+8?best:{cx,cy,r:radius,score:baseScore};
+/* ---------- 2. Ellipse precise ---------- */
+const RAYS=72,COS=[],SIN=[];for(let i=0;i<RAYS;i++){COS.push(Math.cos(i/RAYS*2*Math.PI));SIN.push(Math.sin(i/RAYS*2*Math.PI));}
+function solve5(M,v){const n=5;for(let i=0;i<n;i++){let p=i;for(let j=i+1;j<n;j++)if(Math.abs(M[j][i])>Math.abs(M[p][i]))p=j;
+    if(Math.abs(M[p][i])<1e-10)return null;[M[i],M[p]]=[M[p],M[i]];[v[i],v[p]]=[v[p],v[i]];
+    for(let j=i+1;j<n;j++){const f=M[j][i]/M[i][i];for(let k=i;k<n;k++)M[j][k]-=f*M[i][k];v[j]-=f*v[i];}}
+  const x=new Array(n);for(let i=n-1;i>=0;i--){let s=v[i];for(let k=i+1;k<n;k++)s-=M[i][k]*x[k];x[i]=s/M[i][i];}return x;}
+function fitEllipse(pts,cx,cy,s){
+  // centre deplace penalise legerement : A x2+Bxy+Cy2+Dx+Ey=1 (coord. normalisees)
+  const M=Array.from({length:5},()=>new Array(5).fill(0)),v=new Array(5).fill(0);
+  for(const q of pts){const x=(q.x-cx)/s,y=(q.y-cy)/s,f=[x*x,x*y,y*y,x,y],g=q.w;
+    for(let i=0;i<5;i++){v[i]+=g*f[i];for(let j=0;j<5;j++)M[i][j]+=g*f[i]*f[j];}}
+  // regularisation vers le cercle (occlusion, peu de points)
+  const lam=pts.length*0.01;M[0][0]+=lam;M[2][2]+=lam;M[0][2]-=lam;M[2][0]-=lam;M[1][1]+=lam;
+  const p=solve5(M,v);if(!p)return null;const [A,B,C,D,E]=p,den=4*A*C-B*B;if(!(den>1e-6))return null;
+  const x0=(B*E-2*C*D)/den,y0=(B*D-2*A*E)/den,F=1+A*x0*x0+B*x0*y0+C*y0*y0;
+  const tr=(A+C)/2,df=Math.sqrt(((A-C)/2)**2+B*B/4),l1=tr-df,l2=tr+df;
+  if(!(l1>0&&F>0))return null;
+  const a=Math.sqrt(F/l1)*s,b=Math.sqrt(F/l2)*s,th=0.5*Math.atan2(-B,C-A); // grand axe
+  return {cx:cx+x0*s,cy:cy+y0*s,a,b,th};
 }
-
-/* Empreinte d'une pièce : indépendante de la distance sauf diamRatio (faible poids).
-   inner = centre (r<0,45R), outer = anneau (0,68R<r<0,95R) : sépare 1€/2€
-   bimétalliques. relLum = luminosité pièce / fond. texture = écart-type relatif. */
-function fingerprint(data,w,pixels,cx,cy,radius,bg){
-  let ir=0,ig=0,ib=0,ni=0,orr=0,og=0,ob=0,no=0,sr=0,sg=0,sb=0,ns=0,sl=0,sl2=0;
-  for(const p of pixels){
-    if(p&1)continue; // 1 pixel sur 2 suffit
-    const x=p%w,y=(p/w)|0,d=Math.hypot(x-cx,y-cy)/Math.max(radius,1);
-    const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
-    if(r>246&&g>246&&b>246)continue; // reflet cramé
-    sr+=r;sg+=g;sb+=b;ns++;const l=lumOf(r,g,b);sl+=l;sl2+=l*l;
-    if(d<0.45){ir+=r;ig+=g;ib+=b;ni++;}
-    else if(d>0.68&&d<0.96){orr+=r;og+=g;ob+=b;no++;}
-  }
-  if(!ns)return null;
-  const mean=[sr/ns,sg/ns,sb/ns],meanL=sl/ns;
-  const inner=ni?[ir/ni,ig/ni,ib/ni]:mean,outer=no?[orr/no,og/no,ob/no]:mean;
-  const bgL=Math.max(lumOf(bg[0],bg[1],bg[2]),1);
-  return {
-    chroma:chroma(mean[0],mean[1],mean[2]),
-    innerChroma:chroma(inner[0],inner[1],inner[2]),
-    outerChroma:chroma(outer[0],outer[1],outer[2]),
-    innerOuterLum:Math.round((lumOf(inner[0],inner[1],inner[2])/
-      Math.max(lumOf(outer[0],outer[1],outer[2]),1))*1000)/1000,
-    relLum:Math.round((meanL/bgL)*1000)/1000,
-    texture:Math.round((Math.sqrt(Math.max(sl2/ns-meanL*meanL,0))/Math.max(meanL,1))*1000)/1000,
-    diamRatio:Math.round((radius*2/w)*10000)/10000
-  };
+function ellR(e,cos,sin){const c=cos*Math.cos(e.th)+sin*Math.sin(e.th),d=-cos*Math.sin(e.th)+sin*Math.cos(e.th);
+  return 1/Math.sqrt(c*c/(e.a*e.a)+d*d/(e.b*e.b));}
+function radial(G,x,y,cos,sin){const X=x|0,Y=y|0;if(x<1||y<1||X>=G.w-2||Y>=G.h-2)return -1;
+  const fx=x-X,fy=y-Y,p=Y*G.w+X;let gx=0,gy=0;
+  const a=(1-fx)*(1-fy),b=fx*(1-fy),c=(1-fx)*fy,d=fx*fy;
+  gx=G.gx[p]*a+G.gx[p+1]*b+G.gx[p+G.w]*c+G.gx[p+G.w+1]*d;gy=G.gy[p]*a+G.gy[p+1]*b+G.gy[p+G.w]*c+G.gy[p+G.w+1]*d;
+  return Math.abs(gx*cos+gy*sin);}
+/* rayons les mieux soutenus autour d'un centre */
+function radiiAt(G,x,y,r0,r1,T){
+  const N=36,prof=[];for(let r=r0;r<=r1;r+=Math.max(0.5,r0*0.03)){let s=0,n=0;
+    for(let i=0;i<RAYS;i+=RAYS/N){const v=radial(G,x+COS[i]*r,y+SIN[i]*r,COS[i],SIN[i]);if(v<0)continue;n++;s+=Math.min(1,v/T);}
+    prof.push([r,n>N*0.5?s/n:0]);}
+  const sm=prof.map((p,i)=>(prof[Math.max(0,i-1)][1]+2*p[1]+prof[Math.min(prof.length-1,i+1)][1])/4),out=[];
+  for(let i=0;i<sm.length;i++)if(sm[i]>0.25&&sm[i]>=(sm[i-1]??0)&&sm[i]>=(sm[i+1]??0))out.push({r:prof[i][0],s:sm[i]});
+  return out.sort((a,b)=>b.s-a.s).slice(0,4);
+}
+function support(G,e,T,tol){let ok=0,n=0,str=0;const pts=[];
+  for(let i=0;i<RAYS;i++){const R=ellR(e,COS[i],SIN[i]);let best=-1,br=0;const d=Math.max(1.2,R*tol);let inside=false;
+    for(let t=-d;t<=d+.01;t+=0.5){const v=radial(G,e.cx+COS[i]*(R+t),e.cy+SIN[i]*(R+t),COS[i],SIN[i]);if(v<0)continue;inside=true;
+      const q=v*(1-0.35*Math.abs(t)/d);if(q>best){best=q;br=R+t;}}
+    if(!inside)continue;n++;const q=Math.min(1,best/T);str+=q;if(q>0.45){ok++;pts.push({x:e.cx+COS[i]*br,y:e.cy+SIN[i]*br,w:q,i});}}
+  return {s:n?str/n:0,frac:n?ok/n:0,vis:n/RAYS,pts};}
+function refine(G,x,y,r,T){let e={cx:x,cy:y,a:r,b:r,th:0},best=null;
+  for(const tol of [0.16,0.10,0.06,0.04,0.03]){const s=support(G,e,T,tol);if(s.pts.length<18)break;
+    let f=fitEllipse(s.pts,e.cx,e.cy,r);if(!f)break;
+    // rejet des points aberrants puis nouvel ajustement
+    const res=s.pts.map(p=>{const dx=p.x-f.cx,dy=p.y-f.cy,R=Math.hypot(dx,dy)||1;return Math.abs(R-ellR(f,dx/R,dy/R));});
+    const md=[...res].sort((a,b)=>a-b)[res.length>>1],keep=s.pts.filter((p,i)=>res[i]<=Math.max(0.8,2.2*md));
+    if(keep.length>=18)f=fitEllipse(keep,f.cx,f.cy,r)||f;
+    if(f.b/f.a<0.55||f.a>r*1.45||f.b<r*0.6||Math.hypot(f.cx-x,f.cy-y)>r*0.45)break;e=f;}
+  const s=support(G,e,T,0.03);return Object.assign(e,{s:s.s,frac:s.frac,vis:s.vis});}
+function findCoins(data,w,h,opt){
+  const minSide=Math.min(w,h),minR=(opt&&opt.minR)||minSide*0.034,maxR=minSide*0.27;
+  const k=Math.max(1,Math.round(Math.max(w,h)/480)),S=k>1?shrink(data,w,h,k):{data,w,h};
+  const Gs=gradients(S.data,S.w,S.h),G=k>1?gradients(data,w,h):Gs;
+  const Ts=Math.max(6,percentile(Gs.mag,0.93)),T=Math.max(5,percentile(G.mag,0.93));
+  const seeds=houghSeeds(Gs,Math.max(6,minR/k),maxR/k),cand=[];
+  for(const q of seeds)for(const o of radiiAt(Gs,q.x,q.y,Math.max(5,q.r0*0.85),q.r1*1.1,Ts)){
+    const e=refine(G,(q.x+.5)*k,(q.y+.5)*k,o.r*k,T);
+    if(e.a<minR||e.a>maxR*1.1||e.frac<0.5||e.s<0.42||e.vis<0.45)continue;cand.push(e);}
+  // regroupe les ellipses concentriques : garder la plus grande bien soutenue
+  cand.sort((p,q)=>q.s*q.frac-p.s*p.frac);const kept=[];
+  const dup=(p,q)=>Math.hypot(p.cx-q.cx,p.cy-q.cy)<Math.max(p.a,q.a)*0.6;
+  while(cand.length){const top=cand.shift(),conc=[top];
+    for(let i=cand.length-1;i>=0;i--)if(Math.hypot(cand[i].cx-top.cx,cand[i].cy-top.cy)<Math.max(top.a,cand[i].a)*0.16){conc.push(cand[i]);cand.splice(i,1);}
+    const q=e=>e.s*e.frac,mx=Math.max(...conc.map(q));
+    const e=conc.filter(c=>q(c)>=mx*0.72).sort((p,r)=>r.a-p.a)[0];
+    e.q=q(e);kept.push(e);}
+  kept.sort((p,q)=>q.q-p.q);const out=[];for(const e of kept)if(!out.some(o=>dup(o,e)))out.push(e);
+  return {coins:out,T,G};
 }
 
-/* v9 capture Mou 15h16 : 1 € bimétallique lue 50 c. Cause : la famille
-   était jugée sur la couleur moyenne des pixels du MASQUE — le masque métal
-   ne garde que l'anneau doré, moyenne dorée => famille gold => 50 c.
-   On échantillonne maintenant le DISQUE géométrique entier : centre vs
-   anneau. Centre argenté désaturé (or normalisé bas) + anneau doré, ou
-   l'inverse, = bimétallique, jamais une 50 c dorée homogène. */
-function goldNorm(rgb){
-  const lum=Math.max(lumOf(rgb[0],rgb[1],rgb[2]),1);
-  return Math.round((((rgb[0]-rgb[2])+(rgb[1]-rgb[2]))/lum)*1000)/1000;
-}
-function fingerprintDisc(data,w,h,cx,cy,radius,bg){
-  let ir=0,ig=0,ib=0,ni=0,orr=0,og=0,ob=0,no=0,sr=0,sg=0,sb=0,ns=0,sl=0,sl2=0;
-  const step=Math.max(1,Math.floor(radius/28));
-  for(let y=Math.max(0,Math.floor(cy-radius));y<=Math.min(h-1,Math.ceil(cy+radius));y+=step)
-  for(let x=Math.max(0,Math.floor(cx-radius));x<=Math.min(w-1,Math.ceil(cx+radius));x+=step){
-    const d=Math.hypot(x-cx,y-cy)/Math.max(radius,1);
-    if(d>0.96)continue;
-    const i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2];
-    if(r>246&&g>246&&b>246)continue;
-    sr+=r;sg+=g;sb+=b;ns++;const l=lumOf(r,g,b);sl+=l;sl2+=l*l;
-    if(d<0.45){ir+=r;ig+=g;ib+=b;ni++;}
-    else if(d>0.68){orr+=r;og+=g;ob+=b;no++;}
-  }
-  if(!ns||!ni||!no)return null;
-  const mean=[sr/ns,sg/ns,sb/ns],meanL=sl/ns;
-  const inner=[ir/ni,ig/ni,ib/ni],outer=[orr/no,og/no,ob/no];
-  const bgL=Math.max(lumOf(bg[0],bg[1],bg[2]),1);
-  const innerGold=goldNorm(inner),outerGold=goldNorm(outer);
-  return {
-    chroma:chroma(mean[0],mean[1],mean[2]),
-    innerChroma:chroma(inner[0],inner[1],inner[2]),
-    outerChroma:chroma(outer[0],outer[1],outer[2]),
-    innerRGB:inner.map(v=>Math.round(v)),outerRGB:outer.map(v=>Math.round(v)),
-    innerGold,outerGold,
-    biScore:Math.round(Math.abs(innerGold-outerGold)*1000)/1000,
-    innerOuterLum:Math.round((lumOf(inner[0],inner[1],inner[2])/
-      Math.max(lumOf(outer[0],outer[1],outer[2]),1))*1000)/1000,
-    relLum:Math.round((meanL/bgL)*1000)/1000,
-    texture:Math.round((Math.sqrt(Math.max(sl2/ns-meanL*meanL,0))/Math.max(meanL,1))*1000)/1000,
-    diamRatio:Math.round((radius*2/w)*10000)/10000
-  };
-}
-/* Famille depuis l'empreinte disque : un centre argenté (or normalisé bas)
-   dans une pièce claire = bimétallique 1/2 €, même si l'anneau doré tire
-   la moyenne vers gold. Une 50 c a centre ET anneau dorés. */
-function familyFromFingerprint(fp,meanRGB){
-  if(fp){
-    const silverInner=fp.innerGold<0.24,silverOuter=fp.outerGold<0.22;
-    const goldInner=fp.innerGold>0.42,goldOuter=fp.outerGold>0.42;
-    if((silverInner&&goldOuter)||(goldInner&&silverOuter))return 'bi';
-    if(silverInner&&silverOuter)return 'bi';
-    if(silverInner&&fp.biScore>0.16)return 'bi';
-  }
-  return classifyFamily(meanRGB[0],meanRGB[1],meanRGB[2]);
-}
-function chromaDist(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);}
-/* Distance empreinte <-> échantillon calibré. sizeMm (si échelle connue) pèse
-   fort car c'est le seul séparateur 10/20/50c et 1/2/5c. */
-function fpDistance(fp,sample,coinDiamPx,pxPerMm,denomMm){
-  let d=0;
-  d+=chromaDist(fp.chroma,sample.chroma)*3.2;
-  d+=chromaDist(fp.innerChroma,sample.innerChroma)*2.4;
-  d+=chromaDist(fp.outerChroma,sample.outerChroma)*2.4;
-  d+=Math.abs(Math.log(Math.max(fp.innerOuterLum,.05)/Math.max(sample.innerOuterLum,.05)))*0.55;
-  d+=Math.abs(Math.log(Math.max(fp.relLum,.05)/Math.max(sample.relLum,.05)))*0.35;
-  d+=Math.abs(fp.texture-sample.texture)*0.5;
-  if(fp.innerGold!=null&&sample.innerGold!=null){
-    d+=Math.abs(fp.innerGold-sample.innerGold)*0.9;
-    d+=Math.abs(fp.outerGold-sample.outerGold)*0.9;
-  }
-  if(pxPerMm&&denomMm){
-    const mm=coinDiamPx/pxPerMm;
-    d+=Math.abs(Math.log(mm/denomMm))*2.6;
-  }else if(sample.diamRatio){
-    d+=Math.abs(Math.log(fp.diamRatio/sample.diamRatio))*0.7; // distance supposée proche
-  }
-  return d;
-}
-/* calibration = { "50": {samples:[fp,...]}, ... } (localStorage côté app).
-   Retourne pour chaque pièce {v, confidence 0..1, matchedBy, second}. */
-function classifyCoins(coins,calibration,pxPerMm){
-  const cal=calibration||{};
-  const calibrated=DENOMS.filter(d=>cal[d.v]&&cal[d.v].samples&&cal[d.v].samples.length);
-  // Passe 1 sans échelle si pxPerMm absent mais calibration présente :
-  // estimer l'échelle depuis les diamètres relatifs de la scène.
-  let scale=pxPerMm||null;
-  if(!scale&&calibrated.length&&coins.length){
-    const ratios=[];
-    for(const c of coins){
-      let best=null;
-      for(const d of calibrated)for(const s of cal[d.v].samples){
-        const dist=fpDistance(c.fingerprint,s,c.diamCorr||c.diamPx,null,null);
-        if(!best||dist<best.dist)best={dist,d};}
-      if(best&&best.dist<0.55)ratios.push((c.diamCorr||c.diamPx)/best.d.d);
-    }
-    if(ratios.length)scale=median(ratios);
-  }
-  for(const c of coins){
-    if(calibrated.length&&c.fingerprint){
-      const perDenom=calibrated.map(d=>({d,dist:Math.min(...cal[d.v].samples.map(
-        s=>fpDistance(c.fingerprint,s,c.diamCorr||c.diamPx,scale,d.d)))}))
-        .sort((a,b)=>a.dist-b.dist);
-      const best=perDenom[0],second=perDenom[1];
-      // Calibration partielle : si la meilleure distance est mauvaise et que la
-      // famille détectée n'est pas calibrée, garder le fallback famille+taille.
-      const familyCalibrated=calibrated.some(d=>d.family===c.family);
-      /* v9 : ne jamais laisser une calibration partielle écraser la famille.
-         Mou calibre ses 50 c, puis pose une 1 € bimétallique : distance
-         d'empreinte < 0,85 la lisait 50 c. Famille différente = fallback
-         famille+taille (bi => 1/2 €), sauf si cette famille est calibrée. */
-      const familyMismatch=best.d.family!==c.family;
-      if(!familyMismatch&&(best.dist<0.85||familyCalibrated)){
-        c.v=best.d.v;c.matchedBy='calibration';
-        c.confidence=second?Math.max(0,Math.min(1,
-          (second.dist-best.dist)/Math.max(second.dist,.001)*1.6*(best.dist<0.35?1:0.7)))
-          :(best.dist<0.35?0.9:0.55);
-        c.second=second?second.d.v:null;c.dist=Math.round(best.dist*1000)/1000;
-        continue;
-      }
-    }
-    c.matchedBy='famille+taille';c.confidence=0.45;c.second=null;
-  }
-  return {coins,scaleUsed:scale?Math.round(scale*100)/100:null,
-    calibratedCount:calibrated.length};
-}
-
-function components(data,mask,w,h,opts,bg){
-  const seen=new Uint8Array(w*h),found=[],partials=[],rejected={small:0,big:0,shape:0,border:0,edge:0,incoherent:0};
-  const stack=[];
-  /* Pièces qui se touchent (capture Mou 13h48 : 50+20+10c grandes collées
-     sur bois) : le masque fusionne les voisines en une forme large rejetée
-     par la circularité, il ne restait que la 50c. On coupe aux « cols » du
-     profil colonnes/lignes : au contact de deux cercles, la matière
-     s'effondre. Récursif, chaque morceau est jugé comme une pièce normale. */
-  function splitPixels(pixels,minx,maxx,miny,maxy){
-    const bw=maxx-minx+1,bh=maxy-miny+1,horiz=bw>=bh;
-    const n=horiz?bw:bh,cross=horiz?bh:bw;
-    if(n<cross*1.28||n>cross*4.4||n<28)return null;
-    const profile=new Array(n).fill(0);
-    for(const p of pixels){const x=p%w,y=(p/w)|0;profile[horiz?x-minx:y-miny]++;}
-    const sm=profile.map((_,i)=>{let s2=0,c=0;
-      for(let k=-3;k<=3;k++){const j=i+k;if(j>=0&&j<n){s2+=profile[j];c++;}}return s2/c;});
-    let valley=-1,vv=Infinity;
-    for(let i=Math.floor(n*0.20);i<=Math.ceil(n*0.80);i++)
-      if(sm[i]<vv){vv=sm[i];valley=i;}
-    if(valley<0)return null;
-    const peakL=Math.max(...sm.slice(0,valley+1)),peakR=Math.max(...sm.slice(valley));
-    if(peakL<cross*0.70||peakR<cross*0.70)return null;
-    if(vv>Math.min(peakL,peakR)*0.68||vv>cross*0.82)return null;
-    const cut=horiz?minx+valley:miny+valley,left=[],right=[];
-    for(const p of pixels){const x=p%w,y=(p/w)|0;const c=horiz?x:y;
-      if(c<cut)left.push(p);else if(c>cut)right.push(p);}
-    if(left.length<pixels.length*0.16||right.length<pixels.length*0.16)return null;
-    return [left,right];
-  }
-  function evaluate(pixels,perimKnown,depth){
-    if(!pixels||!pixels.length)return;
-    let minx=w,maxx=0,miny=h,maxy=0,sr=0,sg=0,sb=0,ns=0;
-    for(const p of pixels){const x=p%w,y=(p/w)|0;
-      if(x<minx)minx=x;if(x>maxx)maxx=x;if(y<miny)miny=y;if(y>maxy)maxy=y;
-      if((p&3)===0){const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
-        if(!(r>242&&g>242&&b>242)){sr+=r;sg+=g;sb+=b;ns++;}}}
-    const area=pixels.length,bw=maxx-minx+1,bh=maxy-miny+1;
-    /* Diamètre = grand axe : téléphone incliné => pièce en ellipse, la
-       hauteur est écrasée par la perspective, la largeur reste vraie. */
-    const diam=Math.max(bw,bh),aspect=bw/Math.max(bh,1),fill=area/(bw*bh);
-    if(diam<opts.minSize){rejected.small++;return;}
-    const touchesEarly=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
-    if(depth<3&&!(touchesEarly&&Math.min(bw,bh)<diam*0.72)&&(aspect>1.30||aspect<0.77)&&fill>0.42){
-      const parts=splitPixels(pixels,minx,maxx,miny,maxy);
-      if(parts){for(const part of parts)evaluate(part,null,depth+1);return;}
-    }
-    if(diam>Math.min(w,h)*0.78){rejected.big++;return;}
-    const perim=perimKnown||Math.PI*diam*1.18;
-    const circularity=4*Math.PI*area/(perim*perim);
-    const touches=minx<=1||miny<=1||maxx>=w-2||maxy>=h-2;
-    /* v9 pièce coupée au bord du cadre (capture 15h16, pièce en haut non
-       détectée) : segment de cercle plausible touchant le bord. On la
-       signale en partielle NON comptée plutôt que l'ignorer en silence ou
-       inventer sa valeur : l'utilisateur la remet dans le cadre. */
-    if(touches&&(aspect<0.74||aspect>1.36||fill<0.62)){
-      const rMean=ns?sr/ns:0,gMean=ns?sg/ns:0,bMean=ns?sb/ns:0;
-      const metalish=(rMean-bMean)>18||classifyFamily(rMean,gMean,bMean)==='bi';
-      if(fill>=0.50&&Math.min(bw,bh)>=diam*0.40&&diam<Math.min(w,h)*0.62&&metalish){
-        const rr=diam/2;
-        let pcx=(minx+maxx)/2,pcy=(miny+maxy)/2;
-        if(miny<=1&&maxy<h-2)pcy=maxy-rr;
-        else if(maxy>=h-2&&miny>1)pcy=miny+rr;
-        if(minx<=1&&maxx<w-2)pcx=maxx-rr;
-        else if(maxx>=w-2&&minx>1)pcx=minx+rr;
-        const fpP=fingerprintDisc(data,w,h,pcx,pcy,rr,bg);
-        partials.push({v:50,x:pcx/w,y:pcy/h,r:rr/w,diamPx:Math.round(diam),
-          diamCorr:Math.round(diam),source:'camera',partial:true,
-          family:familyFromFingerprint(fpP,[rMean,gMean,bMean]),
-          confidence:0.3,matchedBy:'bord-du-cadre',fingerprint:fpP,
-          score:fill*0.8,fill:Math.round(fill*100)/100,bw,bh});
-      }else rejected.border++;
-      return;
-    }
-    if(aspect<0.74||aspect>1.36||fill<0.54||circularity<0.50){rejected.shape++;return;}
-    let cx=(minx+maxx)/2,cy=(miny+maxy)/2;
-    const r=ns?sr/ns:128,g=ns?sg/ns:128,b=ns?sb/ns:128;
-    /* v7 : recentrer sur le vrai bord avant de juger (ombre = bbox tronquée).
-       Une pièce dorée/cuivre saturée n'est pas rejetée sur le seul contraste
-       de bord : dans le noir, le bord est faible mais la teinte tranche. */
-    const refined=refineCircle(data,w,h,cx,cy,diam/2,depth>0);
-    cx=refined.cx;cy=refined.cy;
-    /* v9 : le recentrage ne doit pas gonfler le diamètre au-delà de la bbox
-       mesurée (1 € claire fusionnée au reflet bois : 165 px pour 153 réels). */
-    refined.r=Math.min(refined.r,diam/2*1.12);
-    const diamRef=Math.round(refined.r*2);
-    const fpDisc=fingerprintDisc(data,w,h,cx,cy,refined.r,bg);
-    const family=familyFromFingerprint(fpDisc,[r,g,b]);
-    const edge=edgeContrast(data,w,h,cx,cy,refined.r);
-    if(edge<18&&(r-b)<34){rejected.edge++;return;}
-    const mm=diamRef/Math.max(opts.pxPerMm,0.1);
-    const cand=DENOMS.filter(d=>d.family===family);
-    const best=cand.reduce((a,d)=>Math.abs(d.d-mm)<Math.abs(a.d-mm)?d:a,cand[0]);
-    const roundness=1-Math.abs(1-aspect);
-    /* Correction perspective : une pièce en haut du cadre paraît plus
-       petite qu'en bas si le téléphone est incliné (ellipse bh/bw<1). */
-    const tiltK=bw>=bh?Math.min(0.9,Math.max(0,(1-bh/bw)*7)):0;
-    const diamCorr=Math.round(diamRef*Math.min(1.18,Math.max(0.85,Math.exp(-tiltK*(cy/h-0.5)))));
-    found.push({v:best.v,x:cx/w,y:cy/h,r:diamRef/2/w,diamCorr,
-      source:'camera',family,mm:Math.round(mm*10)/10,diamPx:diamRef,
-      score:roundness*fill*(depth?0.97:1),fill:Math.round(fill*100)/100,
-      circularity:Math.round(circularity*100)/100,edge:Math.round(edge),bw,bh,
-      split:depth>0,
-      partial:(cx-refined.r<2||cy-refined.r<2||cx+refined.r>w-2||cy+refined.r>h-2),
-      fingerprint:fpDisc||fingerprint(data,w,pixels,cx,cy,diamRef/2,bg)});
-  }
-  for(let start=0;start<w*h;start++){
-    if(!mask[start]||seen[start])continue;
-    let perim=0,pixels=[];
-    stack.length=0;stack.push(start);seen[start]=1;
-    while(stack.length){
-      const p=stack.pop(),x=p%w,y=(p/w)|0;
-      if(!x||!y||x===w-1||y===h-1||!mask[p-1]||!mask[p+1]||!mask[p-w]||!mask[p+w])perim++;
-      if(pixels){pixels.push(p);if(pixels.length>260000)pixels=null;}
-      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-        const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;
-        const q=ny*w+nx;if(mask[q]&&!seen[q]){seen[q]=1;stack.push(q);}}
-    }
-    if(pixels)evaluate(pixels,perim,0);else rejected.big++;
-  }
-  found.sort((a,b)=>b.r-a.r);
-  let coins=found.filter((c,i)=>!found.slice(0,i).some(o=>
-    Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65));
-  /* Cohérence de taille : pièces euros 16,25 à 25,75 mm, ratio max 1,58.
-     Tout ce qui fait moins de la moitié de la plus grande « pièce » est de
-     la texture (bois, ombre, reflet), pas une pièce. */
-  if(coins.length>1){
-    const biggest=coins[0].diamPx;
-    const kept=coins.filter(c=>c.diamPx>=biggest*0.48);
-    rejected.incoherent+=coins.length-kept.length;coins=kept;
-  }
-  if(coins.length>14){rejected.incoherent+=coins.length-14;coins=coins.slice(0,14);}
-  let partialCoins=partials.filter((c,i)=>!partials.slice(0,i).some(o=>
-    Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65))
-    .filter(c=>!coins.some(o=>Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65));
-  if(coins.length&&partialCoins.length){
-    const med=median(coins.map(c=>c.diamPx));
-    partialCoins=partialCoins.filter(c=>c.diamPx>=med*0.45&&c.diamPx<=med*1.65);
-  }
-  return {coins,partialCoins:partialCoins.slice(0,4),rejected};
-}
-/* Sans calibration, l'échelle absolue (distance téléphone) est inconnue :
-   une 20c proche fait la taille d'une 50c loin. Mais les tailles RELATIVES
-   dans la scène sont fiables : 50/20/10c = 24,25/22,25/19,75 mm.
-   On cherche l'affectation de valeurs (par famille) qui explique le mieux
-   les diamètres mesurés, avec un faible a priori d'échelle (distance caisse
-   ~20-30 cm) et de fréquence au rendu (50c > 20c > 10c, 5c >> 2c/1c).
-   Photos Mou 22 déc. v4 : 50+20+10c comptées 50+50+50, 20c seule comptée
-   50c, car l'échelle absolue supposée était fausse en portrait. */
-const DENOM_PRIOR={gold:[0,0.003,0.006],bi:[0.004,0],copper:[0,0.02,0.04]};
-function classifyRelative(coins,pxPerMmPrior){
-  const groups={};
-  for(const c of coins)if(c.matchedBy==='famille+taille')(groups[c.family]=groups[c.family]||[]).push(c);
-  for(const [family,group] of Object.entries(groups)){
-    const denoms=DENOMS.filter(d=>d.family===family);
-    if(group.length>8)continue; // trop de combinaisons, garder l'absolu
-    let best=null,secondScore=Infinity;
-    const assign=new Array(group.length);
-    (function rec(i){
-      if(i===group.length){
-        const logs=group.map((c,j)=>Math.log((c.diamCorr||c.diamPx)/denoms[assign[j]].d));
-        const mean=logs.reduce((a,b)=>a+b,0)/logs.length;
-        const residual=logs.reduce((s,l,j)=>{
-          const dev=l-mean;
-          /* Pièce recouverte par une voisine : diamètre mesuré = borne
-             inférieure, ne pas la rétrograder 50c -> 10c (capture 15h16,
-             50c du haut recouverte par les deux autres). */
-          const wgt=(group[j].overlap&&dev<0)?0.22:1;
-          return s+wgt*dev*dev;},0);
-        const scale=Math.exp(mean);
-        /* Pièce seule : aucun relatif, l'échelle supposée déciderait seule
-           et se trompe (20c seule lue 10c sur photo Mou). On affaiblit
-           l'échelle et on renforce la fréquence au rendu : sans calibration,
-           une pièce dorée seule est devinée 50c, confiance basse affichée. */
-        const single=group.length===1;
-        /* v6 : a priori d'échelle affaibli dès 2 pièces — capture Mou
-           13h48, pièces grandes (échelle réelle 5,9 px/mm, a priori 3,4) :
-           l'a priori battait les ratios exacts 142/131/116 px et lisait
-           50+50+20 au lieu de 50+20+10. Les ratios priment. */
-        /* v7 : résidu doublé, a priori de fréquence quasi supprimé dès
-           2 pièces. Capture 14h01 : 50+20+20c, diamètres tronqués proches,
-           l'a priori « 50c fréquente » lisait 50+50. Les ratios décident,
-           la fréquence ne départage que les égalités parfaites. */
-        const score=residual*2
-          +(single?0.12:0.015)*Math.pow(Math.log(scale/Math.max(pxPerMmPrior,0.1)),2)
-          +assign.reduce((s,a)=>s+DENOM_PRIOR[family][a]*(single?3:0.15),0);
-        if(!best||score<best.score){if(best)secondScore=Math.min(secondScore,best.score);
-          best={score,assign:[...assign],scale,residual};}
-        else secondScore=Math.min(secondScore,score);
-        return;
-      }
-      for(let a=0;a<denoms.length;a++){assign[i]=a;rec(i+1);}
-    })(0);
-    /* Confiance = marge sur la 2e affectation. Marge faible (diamètres
-       tronqués/flou) => confiance basse affichée ⚠️, jamais un 50c affirmé
-       sur une 20c douteuse : l'utilisateur touche le cercle pour corriger. */
-    const margin=secondScore-best.score;
-    group.forEach((c,j)=>{
-      c.v=denoms[best.assign[j]].v;c.matchedBy='tailles relatives';
-      c.mm=Math.round((c.diamCorr||c.diamPx)/best.scale*10)/10;
-      c.confidence=group.length===1?0.4
-        :margin>0.01?0.65:margin>0.003?0.55:0.42;
-    });
-  }
-  return coins;
-}
-
-/* v9 bimétalliques non calibrées : centre/anneau + taille croisée.
-   Capture Mou 15h16 : centre argenté, anneau doré = sa 1 € ; l'inverse
-   (centre doré, anneau argenté) penche 2 €. La taille relative aux autres
-   pièces de la scène départage, confiance basse si les deux signaux se
-   contredisent (pièce plus proche de l'objectif, lumière qui blanchit). */
-function classifyBi(coins){
-  const others=coins.filter(c=>c.family!=='bi'&&c.v&&DENOMS.some(d=>d.v===c.v));
-  const scales=others.map(c=>(c.diamCorr||c.diamPx)/DENOMS.find(d=>d.v===c.v).d)
-    .filter(s=>s>0.5&&s<30);
-  const scale=scales.length>=2?median(scales):null;
-  for(const c of coins){
-    if(c.family!=='bi'||c.matchedBy==='calibration')continue;
-    const fp=c.fingerprint||{};
-    let vote100=0,vote200=0;
-    if(fp.innerGold!=null&&fp.outerGold!=null){
-      const diff=fp.outerGold-fp.innerGold; // >0 centre argenté/anneau doré
-      if(diff>0.14)vote100+=2;else if(diff<-0.14)vote200+=2;
-      else if(fp.innerGold<0.22)vote100+=1.6;else if(fp.innerGold<0.30)vote100+=0.7;
-    }
-    if(scale){
-      const mm=(c.diamCorr||c.diamPx)/scale;
-      const d100=Math.abs(Math.log(mm/23.25)),d200=Math.abs(Math.log(mm/25.75));
-      if(d100<d200)vote100+=1;else vote200+=1;
-      c.mm=Math.round(mm*10)/10;
-    }
-    if(!vote100&&!vote200)vote100+=0.5; // 1 € plus fréquente au rendu
-    c.v=vote100>=vote200?100:200;
-    c.matchedBy='bimétallique centre/anneau';
-    c.confidence=(vote100&&vote200)?0.42:0.58;
-    c.second=c.v===100?200:100;
-  }
-  return coins;
-}
+/* ---------- 3. Couleurs ---------- */
+/* zone annulaire [t0,t1] de la pièce : couleur médiane */
+function zoneColor(data,w,h,e,t0,t1){const ch=[[],[],[]];
+  for(let i=0;i<60;i++){const co=Math.cos(i*Math.PI/30),si=Math.sin(i*Math.PI/30),R=ellR(e,co,si);
+    for(let j=0;j<=5;j++){const t=t0+(t1-t0)*j/5,x=Math.round(e.cx+co*R*t),y=Math.round(e.cy+si*R*t);
+      if(x<0||y<0||x>=w||y>=h)continue;const p=(y*w+x)*4;for(let c=0;c<3;c++)ch[c].push(data[p+c]);}}
+  return ch.map(median);}
+const logRatios=c=>[Math.log((c[0]+4)/(c[1]+4)),Math.log((c[1]+4)/(c[2]+4))];
+function measureColor(data,w,h,e){
+  const I=logRatios(zoneColor(data,w,h,e,0,.6)),O=logRatios(zoneColor(data,w,h,e,.8,.92)),es=[];
+  for(let i=0;i<60;i++){const co=Math.cos(i*Math.PI/30),si=Math.sin(i*Math.PI/30),R=ellR(e,co,si);
+    const P=t=>{const x=Math.round(e.cx+co*R*t),y=Math.round(e.cy+si*R*t);return x<0||y<0||x>=w||y>=h?-1:(y*w+x)*4;};
+    const m=P(.93),n=P(1.07);if(m>=0&&n>=0)es.push(Math.hypot(data[m]-data[n],data[m+1]-data[n+1],data[m+2]-data[n+2]));}
+  e.edge=median(es);e.inn=I;e.rg=(I[0]+O[0])/2;e.gb=(I[1]+O[1])/2;
+  e.bi=O[1]-I[1]; // anneau plus jaune que le centre : 1 € ; l'inverse : 2 €
+  return e;}
+/* 2 € sur table claire : l'anneau argenté se voit à peine, seul le centre doré
+   est trouvé et ressemble à une 10 c. On cherche un second bord, faible mais
+   régulier, à 25,75/18,75 = 1,37 fois le rayon ; s'il existe, c'est la pièce. */
+function promoteRing(G,data,w,h,c){
+  if(c.gb-c.rg<.05||Math.abs(c.bi)>.115)return c;
+  const at=f=>{const v=[];for(let i=0;i<RAYS;i++){const R=ellR(c,COS[i],SIN[i])*f;let b=-1;
+      for(let t=-.02;t<=.021;t+=.01){const q=radial(G,c.cx+COS[i]*R*(1+t),c.cy+SIN[i]*R*(1+t),COS[i],SIN[i]);if(q>b)b=q;}
+      if(b>=0)v.push(b);}return v.length>RAYS*.6?median(v):0;};
+  let bf=0,bv=0;for(let f=1.28;f<=1.461;f+=.02){const v=at(f);if(v>bv){bv=v;bf=f;}}
+  if(bv<RING.min||bv<RING.ratio*Math.max(at(1.17),at(1.62)))return c;
+  const e=Object.assign({},c,{a:c.a*bf,b:c.b*bf});measureColor(data,w,h,e);
+  return e.bi<-.115?Object.assign(e,{edge:Math.max(e.edge,c.edge)}):c;}
+const RING={min:4,ratio:2};
+/* ---------- 4. Mesure fine, même forme pour toutes les pièces ---------- */
+function commonShape(L){const X=[],Y=[];for(const c of L){const k=1-c.b/c.a;X.push(k*Math.cos(2*c.th));Y.push(k*Math.sin(2*c.th));}
+  const x=median(X),y=median(Y);return {k:Math.min(.45,Math.hypot(x,y)),th:Math.atan2(y,x)/2};}
+function refit(G,data,c,sh,others){
+  const N=RAYS,unit={a:1,b:1-sh.k,th:sh.th},U=COS.map((_,i)=>ellR(unit,COS[i],SIN[i])),NX=[],NY=[];
+  const ct=Math.cos(sh.th),st=Math.sin(sh.th),{w,h}=G,T=20;
+  for(let i=0;i<N;i++){const u=COS[i]*ct+SIN[i]*st,v=(-COS[i]*st+SIN[i]*ct)/((1-sh.k)**2),n=Math.hypot(u,v);
+    NX.push((u*ct-v*st)/n);NY.push((u*st+v*ct)/n);}
+  const score=(x,y,r)=>{let t=0,n=0;for(let i=0;i<N;i++){const v=radial(G,x+COS[i]*r*U[i],y+SIN[i]*r*U[i],NX[i],NY[i]);
+    if(v<0)continue;n++;t+=v/(v+T);}return n>N*.45?t/n:0;};
+  const climb=(x,y,r)=>{let b=score(x,y,r);for(let s=Math.max(1,r*.03);s>=.2;s/=2){let mv=true,it=0;
+    while(mv&&it++<12){mv=false;for(const [dx,dy,dr] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){
+      const q=score(x+dx*s,y+dy*s,r+dr*s);if(q>b){b=q;x+=dx*s;y+=dy*s;r+=dr*s;mv=true;}}}}
+    return {x,y,r,q:b};};
+  const px=(x,y)=>{x=Math.round(x);y=Math.round(y);if(x<1||y<1||x>=w-1||y>=h-1)return null;const p=(y*w+x)*4,o=[0,0,0];
+    for(const q of [p,p-4,p+4,p-w*4,p+w*4])for(let k=0;k<3;k++)o[k]+=data[q+k]/5;return o;};
+  const D=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+  /* vrai bord extérieur : dehors ressemble au fond, dedans non (évite de
+     prendre le listel, le centre d'une bicolore ou l'ombre pour le bord) */
+  const isEdge=o=>{const rel=[];for(let i=0;i<N;i+=1.25){const j=i|0,R=o.a*U[j],P=t=>px(o.cx+COS[j]*R*t,o.cy+SIN[j]*R*t);
+      const X=o.cx+COS[j]*R*1.2,Y=o.cy+SIN[j]*R*1.2;if(others.some(z=>z!==c&&Math.hypot(X-z.cx,Y-z.cy)<z.a*1.1))continue;
+      const B=P(1.28),I=P(.94),O=P(1.06);if(!B||!I||!O)continue;const i1=D(I,B),o1=D(O,B);rel.push((i1-o1)/(i1+o1+15));}
+    return rel.length>8?median(rel):0;};
+  const s0=Math.sqrt(c.a*c.b/(1-sh.k)),opts=[];
+  for(const f of SCALES){const o=climb(c.cx,c.cy,s0*f);
+    if(Math.hypot(o.x-c.cx,o.y-c.cy)<s0*(f>1.25?.45:.3)&&!opts.some(p=>Math.abs(p.a-o.r)<.8))
+      opts.push({cx:o.x,cy:o.y,a:o.r,b:o.r*(1-sh.k),th:sh.th,s:o.q});}
+  for(const o of opts)o.sc=o.s+.2*isEdge(o);
+  return opts.sort((p,q)=>q.sc-p.sc);}
+const SCALES=[.86,.92,.97,1,1.04,1.09,1.15,1.22,1.32,1.42];
+/* ---------- 5. Valeur ---------- */
+const ERR=[-.06,-.045,-.03,-.015,0,.015,.03,.045,.06,.075,.09];
+const PRM={mu:.015,se:.04,sig:.8,t:0,sl:8,oq:8,sure:1.5};
+function denomCost(c,mm,d){
+  let k=Math.min(12,((mm-d.d)/PRM.sig)**2/2);
+  if(d.v===200)k+=Math.max(0,(c.bi+.10)*40);
+  else if(d.v===100)k+=Math.max(0,(.12-c.bi)*40);
+  else{k+=Math.max(0,(Math.abs(c.bi)-.12)*25);const z=(c.hue-PRM.t)*PRM.sl;
+    k+=d.family==='copper'?Math.log(1+Math.exp(z)):Math.log(1+Math.exp(-z));}
+  return k;}
+/* Le capteur d'inclinaison donne la normale de la table dans le repère image
+   (nx vers la droite, ny vers le haut, nz vers l'objectif) : une pièce plus
+   loin paraît plus petite, on remet tout à la distance de la 1 €. */
+function depthScale(tilt,w,h){if(!tilt)return ()=>1;const f=.75*Math.max(w,h);
+  return (x,y)=>Math.max(.3,tilt.nz-tilt.nx*(x-w/2)/f+tilt.ny*(y-h/2)/f);}
+function tiltFromOrientation(beta,gamma,angle){
+  const b=beta*Math.PI/180,g=gamma*Math.PI/180;let x=-Math.cos(b)*Math.sin(g),y=Math.sin(b);const z=Math.cos(b)*Math.cos(g);
+  const a=((angle||0)%360+360)%360;if(a===90)[x,y]=[-y,x];else if(a===180)[x,y]=[-x,-y];else if(a===270)[x,y]=[y,-x];
+  return z>.5?{nx:x,ny:y,nz:z}:null;}
+function solve(ref,coins,opt){
+  const {w,h,tilt}=opt,sc=depthScale(tilt,w,h);let best=null;
+  for(const c of coins)c.hue=c.gb-c.rg-(ref.inn[1]-ref.inn[0])*.5;
+  /* e = erreur commune de mesure de la 1 € (ombre, tranche visible) : la
+     cohérence des autres pièces entre elles permet de la corriger */
+  for(const ro of ref.opts)for(const e of ERR){const pen=PRM.oq*(ref.opts[0].sc-ro.sc)+((e-PRM.mu)/PRM.se)**2/2,rs=ro.a/sc(ro.cx,ro.cy)*(1-e);let tot=pen;const pick=[];
+    for(const c of coins){const alt={};let b=null;
+      for(const o of c.opts){const mm=o.a/sc(o.cx,o.cy)/rs*REF_MM;for(const d of DENOMS){
+        const k=denomCost(c,mm,d)+PRM.oq*(c.opts[0].sc-o.sc);if(!(alt[d.v]<=k))alt[d.v]=k;if(!b||k<b.k)b={k,d,mm,o};}}
+      b.alt=alt;tot+=b.k;pick.push(b);}
+    const s={tot,pick,ro};s.i=0;(best=best||[]).push(s);}
+  best.sort((a,b)=>a.tot-b.tot);const B=best[0];
+  /* marge = surcoût de la meilleure explication où la pièce vaut autre chose */
+  B.margin=coins.map((c,i)=>{let m=1e9;for(const s of best)for(const v in s.pick[i].alt)
+    if(+v!==B.pick[i].d.v)m=Math.min(m,s.tot-s.pick[i].k+s.pick[i].alt[v]);return m-B.tot;});
+  return B;}
+/* Taille minimale adaptée au repère : cherche d'abord des pièces de taille
+   normale ; téléphone loin (1 € petite ou introuvable), on recommence plus
+   petit, avec la 1 € comme plancher (la 1 c fait 0,70 fois la 1 €). */
 function detect(data,w,h,options){
-  const opts=Object.assign({sensitivity:55,minSize:14,pxPerMm:2.45*(Math.max(w,h)/640)},options||{});
-  /* Plancher relatif : une pièce de caisse cadrée normalement fait au moins
-     ~7,2 % du petit côté de l'image. En dessous, c'est de la texture.
-     Capture Mou : vraie pièce 158 px, faux positifs <= 38 px sur 505. */
-  opts.minSize=Math.max(opts.minSize,Math.round(Math.min(w,h)*0.072));
-  data=boxBlur(data,w,h,2);
-  const bg=borderBackground(data,w,h);
-  const hist=new Array(256).fill(0),lum=new Float32Array(w*h);
-  for(let p=0;p<w*h;p++){const i=p*4;lum[p]=lumOf(data[i],data[i+1],data[i+2]);hist[Math.round(lum[p])]++;}
-  const thrOtsu=otsu(hist,w*h);
-  const distThr=Math.max(14,112-opts.sensitivity);
-  const makers=[
-    ['fond-bords',p=>{const i=p*4,dr=data[i]-bg[0],dg=data[i+1]-bg[1],db=data[i+2]-bg[2];
-      return Math.sqrt(dr*dr+dg*dg+db*db)>distThr;}],
-    ['fond-bords-sensible',p=>{const i=p*4,dr=data[i]-bg[0],dg=data[i+1]-bg[1],db=data[i+2]-bg[2];
-      return Math.sqrt(dr*dr+dg*dg+db*db)>distThr*0.55;}],
-    ['clair-sur-fonce',p=>lum[p]>thrOtsu+8],
-    ['fonce-sur-clair',p=>lum[p]<thrOtsu-8],
-    /* v7 capture Mou 14h01 : bois gris désaturé (r-b <= 9) sous sa caméra 2,
-       pièces dorées même sombres saturées (r-b 47-63, g-b 34-41). La teinte
-       métal sépare là où la luminosité échoue (ombre, flou). Cuivre inclus ;
-       bimétalliques couvertes par les autres méthodes. */
-    ['metal-dore-cuivre',p=>{const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
-      return (r-b)>22&&(g-b)>13&&r>g*0.86;}],
-    ['metal-sensible',p=>{const i=p*4,r=data[i],g=data[i+1],b=data[i+2];
-      return (r-b)>15&&(g-b)>9&&r>g*0.86&&(r-b)>r*0.14;}]
-  ];
-  let best=null;
-  const trials=[],pool=[],partialPool=[];
-  for(const [name,fn] of makers){
-    let mask=new Uint8Array(w*h),count=0;
-    for(let p=0;p<w*h;p++)if(fn(p)){mask[p]=1;count++;}
-    const ratio=count/(w*h);
-    if(ratio<0.001||ratio>0.72){trials.push({name,ratio:Math.round(ratio*1000)/1000,coins:0,skipped:'masque implausible'});continue;}
-    mask=fillHoles(erode(dilate(dilate(erode(mask,w,h),w,h),w,h),w,h),w,h); // ouverture (veines fines) puis fermeture (reflets)
-    const res=components(data,mask,w,h,opts,bg);
-    /* Qualité MOYENNE, pas somme : sinon la méthode qui invente 35 pièces
-       de bois bat celle qui en trouve 1 vraie (bug v3, capture Mou). */
-    let score=res.coins.length
-      ?res.coins.reduce((s,c)=>s+c.score,0)/res.coins.length
-        +Math.min(res.coins.length,6)*0.05-Math.max(0,res.coins.length-8)*0.12-ratio*0.1
-      :-1;
-    if(res.coins.length>1){ // diamètres pièces euros : ratio max 25,75/16,25 = 1,58
-      const ds=res.coins.map(c=>c.diamPx),ratioD=Math.max(...ds)/Math.max(Math.min(...ds),1);
-      if(ratioD>1.85)score-=(ratioD-1.85)*0.8;
-    }
-    trials.push({name,ratio:Math.round(ratio*1000)/1000,coins:res.coins.length,
-      score:Math.round(score*100)/100,rejected:res.rejected});
-    if(res.coins.length&&(!best||score>best.score))best={coins:res.coins,mask,score,method:name,rejected:res.rejected,ratio};
-    if(score>=0.55&&res.coins.length<=14)
-      for(const c of res.coins)pool.push(Object.assign({},c,{method:name}));
-    if(res.partialCoins)for(const c of res.partialCoins)partialPool.push(Object.assign({},c,{method:name}));
-  }
-  if(!best){
-    const pc=partialPool.filter((c,i)=>!partialPool.slice(0,i).some(o=>
-      Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65)).slice(0,4);
-    return {coins:[],partialCoins:pc,mask:new Uint8Array(w*h),debug:{bg,thrOtsu,distThr,trials,method:'aucune',minDiamPx:opts.minSize,partialCount:pc.length}};
-  }
-  /* v7 fusion des méthodes complémentaires (capture 14h01) : le masque
-     métal voit la 20c sombre en bas à gauche mais tronque la 50c du haut
-     dans l'ombre ; clair-sur-foncé voit la 50c entière mais perd la 20c
-     sombre. On regroupe les candidats par centre, on garde le plus grand
-     diamètre du groupe (le moins tronqué), borné pour écarter une forme
-     fusionnée géante. */
-  if(pool.length>best.coins.length){
-    const med=median(best.coins.map(c=>c.diamPx));
-    const clusters=[];
-    for(const c of pool.sort((a,b)=>b.diamPx-a.diamPx)){
-      if(c.diamPx>med*1.45)continue;
-      const cl=clusters.find(k=>Math.hypot((k[0].x-c.x)*w,(k[0].y-c.y)*h)
-        <Math.max(k[0].diamPx,c.diamPx)*0.55);
-      if(cl)cl.push(c);else clusters.push([c]);
-    }
-    /* Famille/empreinte du candidat métal si présent : le candidat
-       clair-sur-foncé voit la pièce entière mais sa couleur moyenne,
-       tirée par l'ombre, la classe bimétallique (2 € sur une 20 c). */
-    let merged=clusters.map(k=>{
-      const coin=Object.assign({},k[0]);
-      const metal=k.find(c=>c.method&&c.method.startsWith('metal'));
-      if(metal){coin.family=metal.family;coin.fingerprint=metal.fingerprint;}
-      /* v9 : si un candidat voit le centre argenté bimétallique, il prime
-         sur le candidat métal qui ne voit que l'anneau doré (1 € lue 50 c). */
-      const biCand=k.filter(c=>c.family==='bi')
-        .sort((a,b)=>((b.fingerprint?.biScore)||0)-((a.fingerprint?.biScore)||0))[0];
-      if(biCand){coin.family='bi';coin.fingerprint=biCand.fingerprint;}
-      return coin;
-    });
-    if(merged.length>1){
-      const big=Math.max(...merged.map(c=>c.diamPx));
-      merged=merged.filter(c=>c.diamPx>=big*0.48);
-    }
-    if(merged.length>=best.coins.length&&merged.length<=best.coins.length+3
-       &&merged.length<=14){
-      best={coins:merged,mask:best.mask,score:best.score,
-        method:best.method+'+fusion',rejected:best.rejected,ratio:best.ratio};
-    }
-  }
-  for(const c of best.coins)c.overlap=best.coins.some(o=>o!==c&&
-    Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<(o.r+c.r)*w*0.94);
-  const cls=classifyCoins(best.coins,opts.calibration,opts.scaleKnown?opts.pxPerMm:null);
-  classifyRelative(best.coins,opts.pxPerMm);
-  classifyBi(best.coins);
-  /* Partielles : dédoublonnées, hors pièces comptées, taille cohérente. */
-  let partialCoins=partialPool.filter((c,i)=>!partialPool.slice(0,i).some(o=>
-      Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65))
-    .filter(c=>!best.coins.some(o=>Math.hypot((o.x-c.x)*w,(o.y-c.y)*h)<Math.max(o.r,c.r)*w*0.65));
-  if(best.coins.length&&partialCoins.length){
-    const med=median(best.coins.map(c=>c.diamPx));
-    partialCoins=partialCoins.filter(c=>c.diamPx>=med*0.45&&c.diamPx<=med*1.65);
-  }
-  partialCoins=partialCoins.slice(0,4);
-  return {coins:best.coins,partialCoins,mask:best.mask,debug:{bg,thrOtsu,distThr,trials,partialCount:partialCoins.length,
-    method:best.method,rejected:best.rejected,minDiamPx:opts.minSize,maskRatio:Math.round(best.ratio*1000)/1000,
-    scaleUsed:cls.scaleUsed,calibratedCount:cls.calibratedCount}};
+  const side=Math.min(w,h),run=minR=>detectOnce(data,w,h,Object.assign({},options,{minR}));
+  const refR=r=>r.hasRef?r.debug.ref/2:0,first=run(side*.034),a=refR(first);
+  if(a*.6>=side*.034)return first;
+  if(a)return run(Math.max(side*.018,a*.6));
+  const far=run(side*.02),b=refR(far);
+  if(!b||b>side*.075)return first;
+  return run(Math.max(side*.018,b*.6));
 }
-/* Calibration v9.2 : n'accepter qu'UNE pièce proche du centre, mais plus
-   petite (>=10,5 % du petit côté). Capture Mou 15h52 : à distance nette
-   20-25 cm la pièce ne remplit pas l'ancien cercle de 62 % ; rapprocher
-   rend l'image floue. L'app zoome numériquement le centre avant analyse,
-   donc une pièce nette plus petite donne une empreinte propre. */
-function validateCalibrationCoin(coins,w,h){
-  if(!coins||!coins.length)return {ok:false,reason:'aucune',message:'Aucune pièce vue. Fond uni, pièce seule au centre, bonne lumière, bon objectif.'};
-  const sorted=[...coins].sort((a,b)=>b.diamPx-a.diamPx),coin=sorted[0];
-  if(sorted[1]&&sorted[1].diamPx>=coin.diamPx*0.5)
-    return {ok:false,reason:'multiple',coin,message:`${coins.length} formes vues : pose UNE seule pièce, enlève les autres.`};
-  if(coin.diamPx<Math.min(w,h)*0.105)
-    return {ok:false,reason:'trop-petite',coin,message:'Pièce vraiment trop petite : reste à 20–25 cm pour garder le net, centre-la dans le petit cercle. Ne rapproche pas si ça devient flou.'};
-  if(Math.abs(coin.x-0.5)>0.22||Math.abs(coin.y-0.5)>0.22)
-    return {ok:false,reason:'hors-centre',coin,message:'Pièce hors du centre : mets-la dans le petit cercle guide, au milieu, à 20–25 cm net.'};
-  if(!coin.fingerprint)return {ok:false,reason:'empreinte',coin,message:'Empreinte impossible, réessaie.'};
-  return {ok:true,coin};
+/* Une passe. coins: {v|null,x,y,r,ry,th,mm,confidence,isRef}. */
+function detectOnce(data,w,h,options){
+  const opt=Object.assign({w,h,tilt:null},options||{}),raw=findCoins(data,w,h,opt),G=raw.G;
+  let L=raw.coins.filter(c=>c.q>=.6);for(const c of L)measureColor(data,w,h,c);
+  L=L.map(c=>promoteRing(G,data,w,h,c)).filter(c=>c.edge>=22);
+  const strong=L.length?Math.max(...L.map(c=>c.q*Math.min(90,c.edge))):0;
+  L=L.filter(c=>c.q*Math.min(90,c.edge)>=Math.max(FILT.abs,strong*FILT.rel));
+  const debug={raw:raw.coins.length,kept:L.length,ref:null};
+  const outside=e=>{const m=e.a*.04;return e.cx-e.a<-m||e.cy-e.a<-m||e.cx+e.a>w+m||e.cy+e.a>h+m;};
+  const fmt=(e,x)=>Object.assign({source:'camera',x:e.cx/w,y:e.cy/h,r:e.a/w,ry:e.b/w,th:e.th,diamPx:Math.round(2*e.a)},x);
+  const partial=L.filter(outside);L=L.filter(c=>!outside(c));
+  const refs=L.filter(c=>c.bi>.115&&c.rg<.62).sort((p,q)=>refScore(q)-refScore(p));
+  if(!refs.length)return {coins:L.map(c=>fmt(c,{v:null,confidence:0,isRef:false})),partialCoins:partial.map(c=>fmt(c,{v:null,partial:true})),hasRef:false,debug};
+  const rough=refs[0];
+  /* tri par taille : une vraie pièce fait entre 16 et 26 mm */
+  L=L.filter(c=>{const mm=c.a/rough.a*REF_MM;return c===rough||(mm>10.5&&mm<30);});
+  const sh=commonShape(L);for(const c of L)c.opts=refit(G,data,c,sh,L);
+  if(!rough.opts.length)rough.opts=[Object.assign({s:0,sc:0},rough)];
+  let rest=L.filter(c=>c!==rough&&c.opts.length);
+  if(opt.hook)opt.hook(rough,rest);
+  let S=solve(rough,rest,opt);
+  /* rien d'une pièce connue (taille + couleur) : faux rond, on retire */
+  const good=rest.filter((c,i)=>{const p=S.pick[i];return !(p.k>FILT.cost&&c.q*Math.min(90,c.edge)<strong*.7);});
+  if(good.length!==rest.length){rest=good;S=solve(rough,rest,opt);}
+  const overlap=(a,b)=>Math.hypot(a.cx-b.cx,a.cy-b.cy)<(a.a+b.a)*.9;
+  const placed=[S.ro,...S.pick.map(p=>p.o)];
+  const coins=[fmt(S.ro,{v:100,mm:REF_MM,confidence:Math.min(.99,.6+rough.bi),isRef:true,family:'bi'})];
+  rest.forEach((c,i)=>{const p=S.pick[i],o=p.o,m=S.margin[i],ov=placed.some(z=>z!==o&&overlap(z,o));
+    let conf=m/(m+PRM.sure);if(p.k>5||ov)conf=Math.min(conf,.4);
+    coins.push(fmt(o,{v:p.d.v,family:p.d.family,mm:Math.round(p.mm*10)/10,confidence:conf,overlap:ov,isRef:false}));});
+  if(coins.slice(1).some((c,i)=>overlap(S.ro,S.pick[i].o)))coins.forEach(c=>{if(!c.isRef)c.confidence=Math.min(c.confidence,.4);});
+  /* 1 € minuscule à l'image : l'anneau d'une 2 € ne fait plus que 3 pixels */
+  const far=S.ro.a*2<Math.min(w,h)*.075;if(far)coins.forEach(c=>{if(!c.isRef)c.confidence=Math.min(c.confidence,.4);});
+  Object.assign(debug,{kept:coins.length,ref:Math.round(S.ro.a*2),tilt:Math.round(Math.acos(1-sh.k)*180/Math.PI)});
+  return {coins,partialCoins:partial.map(c=>fmt(c,{v:null,partial:true})),hasRef:true,far,debug};
 }
-
-/* v9.2 chercheur guidé calibrage : capture Mou 15h52, pièce bimétallique
-   pâle sur bois gris + gros reflet, la segmentation ne la voit pas du tout.
-   Mais l'utilisateur a dit la valeur et posé la pièce dans le petit cercle :
-   on scanne centre (±12 % du petit côté) et rayon (diamètre 15-40 % du
-   petit côté, distance nette 20-25 cm) en maximisant le contraste du bord
-   réel + métal intérieur. Le reflet hors centre est hors zone de scan. */
-function findGuideCoin(data,w,h){
-  const bg=borderBackground(data,w,h),minSide=Math.min(w,h);
-  const blurred=boxBlur(data,w,h,1);
-  let best=null;
-  for(let rf=0.075;rf<=0.201;rf+=0.0125){
-    const radius=rf*minSide;
-    for(let dy=-0.12;dy<=0.121;dy+=0.03)
-    for(let dx=-0.12;dx<=0.121;dx+=0.03){
-      const cx=w/2+dx*minSide,cy=h/2+dy*minSide;
-      if(cx-radius<2||cy-radius<2||cx+radius>=w-2||cy+radius>=h-2)continue;
-      const score=edgeContrast(blurred,w,h,cx,cy,radius)
-        +Math.max(interiorGold(blurred,w,h,cx,cy,radius),0)*0.35
-        -Math.hypot(dx,dy)*minSide*0.10-Math.abs(rf-0.155)*minSide*0.06;
-      if(!best||score>best.score)best={cx,cy,radius,score};
-    }
-  }
-  if(!best)return null;
-  const fp=fingerprintDisc(data,w,h,best.cx,best.cy,best.radius,bg);
-  if(!fp)return null;
-  const mean=[0,1,2].map(i=>Math.round(
-    (fp.innerRGB[i]+fp.outerRGB[i])/2));
-  return {v:0,x:best.cx/w,y:best.cy/h,r:best.radius/w,
-    diamPx:Math.round(best.radius*2),diamCorr:Math.round(best.radius*2),
-    family:familyFromFingerprint(fp,mean),fingerprint:fp,
-    source:'camera',confidence:Math.min(0.85,Math.max(0.35,best.score/70)),
-    guideScore:Math.round(best.score*10)/10,matchedBy:'guide-calibrage'};
-}
-/* Zone réellement affichée d'une image/vidéo en object-fit:contain dans la
-   scène. Capture Mou 13h48 : vidéo portrait 1440x1920 dans scène 4/3,
-   bandes noires latérales, mais l'overlay dessinait sur toute la largeur :
-   cercles décalés dans le noir, vraies pièces non cerclées. */
+const FILT={abs:20,rel:.33,cost:6};
+const refScore=c=>c.q*Math.min(1,c.edge/60)*Math.min(1,c.bi/.2);
+/* Zone réellement affichée (object-fit:contain) */
 function containRect(stageW,stageH,srcW,srcH){
-  const scale=Math.min(stageW/Math.max(srcW,1),stageH/Math.max(srcH,1));
-  const w=srcW*scale,h=srcH*scale;
-  return {x:(stageW-w)/2,y:(stageH-h)/2,w,h,scale};
-}
-const CALIB_MIN_RATIO=0.105,CALIB_GUIDE_RATIO=0.38;
-const api={DENOMS,CALIB_MIN_RATIO,CALIB_GUIDE_RATIO,detect,classifyFamily,familyFromFingerprint,fingerprintDisc,classifyCoins,classifyRelative,classifyBi,fpDistance,validateCalibrationCoin,findGuideCoin,containRect};
+  const scale=Math.min(stageW/Math.max(srcW,1),stageH/Math.max(srcH,1)),w=srcW*scale,h=srcH*scale;
+  return {x:(stageW-w)/2,y:(stageH-h)/2,w,h,scale};}
+const api={DENOMS,REF_MM,detect,containRect,tiltFromOrientation,_p:{PRM,FILT,solve}};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.CoinDetect=api;
 })(typeof window!=='undefined'?window:globalThis);

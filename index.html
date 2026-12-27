@@ -7,54 +7,23 @@
 <title>Caisse Pièces — compter le rendu</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9.2">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
-  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v9.2</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
+  <div><h1>🪙 Caisse Pièces <span id="appVersion" class="versionBadge">v10</span></h1><p>Pose les pièces, vérifie la somme, donne au client.</p></div>
   <button id="installBtn" class="ghost" hidden>Installer</button>
 </header>
 
 <main>
-<div id="calibOnboarding" class="onboarding" hidden role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
-  <div class="onboardingCard">
-    <div id="onboardingMain">
-      <h2 id="onboardingTitle">🎯 Calibrage avant de commencer</h2>
-      <p>Pour reconnaître <b>tes</b> pièces sur <b>ton</b> comptoir, calibre-les une fois : une seule pièce à la fois, nette à 20–25 cm dans le petit cercle guide, même fond et même distance qu’à la caisse. Pas besoin de la faire remplir le cadre : si tu rapproches trop, ce sera flou.</p>
-      <div class="onboardingProgress" aria-label="Progression du calibrage">
-        <strong id="onboardingCount">0/8 calibrées</strong>
-        <div class="progressTrack"><div id="onboardingBar"></div></div>
-      </div>
-      <div id="onboardingSteps" class="onboardingSteps"></div>
-      <p id="onboardingNext" class="hint"></p>
-      <div class="row wrap onboardingActions">
-        <button id="onboardingStart" class="primary" type="button">📷 Commencer le calibrage</button>
-        <button id="onboardingSkip" type="button">Passer pour l’instant</button>
-      </div>
-    </div>
-    <div id="onboardingWarn" hidden>
-      <h2>⚠️ Utiliser sans calibrage ?</h2>
-      <p>Sans calibrage, l’app <b>devine</b> les valeurs par couleur et taille. Les pièces dorées 10 c, 20 c et 50 c se ressemblent : la somme peut être fausse. Vérifie toujours avant de donner l’argent.</p>
-      <p>Tu pourras reprendre le calibrage plus tard avec le bandeau affiché en haut de l’app.</p>
-      <div class="row wrap onboardingActions">
-        <button id="onboardingBack" class="primary" type="button">🎯 Revenir au calibrage</button>
-        <button id="onboardingSkipConfirm" type="button">Je comprends, utiliser sans calibrage</button>
-      </div>
-    </div>
-  </div>
-</div>
-<div id="calibBanner" class="calibBanner" hidden>
-  <span id="calibBannerText">⚠️ Calibrage incomplet</span>
-  <button id="calibBannerBtn" type="button">🎯 Reprendre le calibrage</button>
-</div>
 <div id="updateBanner" class="updateBanner" hidden>⚠️ Nouvelle version disponible. <button id="updateBtn" type="button">Mettre à jour maintenant</button></div>
 <section class="card">
   <h2>📖 Comment utiliser (1 minute)</h2>
   <ol class="hint" style="font-size:1rem;line-height:1.5;padding-left:1.2em">
-    <li><b>Reste à ~20–25 cm</b> : image <b>nette</b> d’abord, pièces séparées, à plat, sans se toucher. Ne rapproche pas plus si ça devient flou ; l’app zoome numériquement au centre pour le calibrage. Fond uni si possible ; bois veiné toléré.</li>
-    <li><b>Première fois : calibre</b> tes pièces ci-dessous (50 c, 20 c, 10 c, 1 €, 2 € au minimum), une seule à la fois, nette à 20–25 cm dans le petit cercle guide, même fond et même distance qu'à la caisse.</li>
-    <li>À chaque client : tape le prix et le billet, pose les pièces du rendu, <b>Compter les pièces</b>. Vert = exact, tu donnes. Sinon l'app dit ce qui manque.</li>
-    <li>Une valeur fausse ? <b>Touche le cercle</b> de la pièce pour la corriger. Pièce coupée au bord du cadre = <b>non comptée</b>, remets-la entièrement dans le cadre. Une pièce dorée seule sans calibration est devinée : calibre-la.</li>
+    <li>Garde une <b>pièce de 1 € témoin</b> à côté des pièces du rendu. Elle sert de règle : l'app connaît sa taille exacte et mesure les autres avec. <b>Aucun calibrage</b>, tu peux bouger le téléphone.</li>
+    <li>Pièces <b>à plat, séparées, sans se chevaucher</b>. Tiens le téléphone <b>bien au-dessus</b>, à plat, image nette.</li>
+    <li>Tape le prix et le billet, puis <b>Compter les pièces</b>. La 1 € témoin est entourée en <b>bleu</b> et n'est pas comptée.</li>
+    <li><b>Orange</b> = pas sûr : touche le cercle pour confirmer ou corriger. <b>« ? »</b> = pas de 1 € visible, donc pas de mesure.</li>
     <li><b>Client suivant →</b> et on recommence.</li>
   </ol>
 </section>
@@ -74,12 +43,8 @@
   <div class="stage">
     <video id="video" playsinline muted></video><img id="photoView" alt="Photo analysée" style="display:none">
     <canvas id="overlay"></canvas>
-    <div id="calibGuide" style="display:none"><span class="guideLabel">Pièce seule et nette à 20–25 cm<br>Pas besoin de remplir le cercle</span><span class="guideCircle" aria-hidden="true"></span></div>
-    <div id="camPlaceholder">Pose les pièces séparées, à plat, fond uni de préférence (bois veiné toléré).<br>À 20–25 cm, image nette d’abord : ne rapproche pas si ça devient flou. Évite reflets et pièces qui se touchent.</div>
-  </div>
-  <div id="calibSticky" class="calibSticky" hidden>
-    <span id="calibStickyText">Calibrage</span>
-    <button id="calibCaptureSticky" class="primary" type="button">📸 Capturer</button>
+    <div id="tiltInfo" class="tiltInfo" hidden></div>
+    <div id="camPlaceholder">Pose les pièces du rendu à plat, séparées, avec une 1 € témoin à côté.<br>Téléphone bien au-dessus, image nette.</div>
   </div>
   <label>Appareil photo (Android : choisis l'objectif principal arrière, pas le grand-angle)
     <select id="cameraSelect"><option value="">Arrière par défaut</option></select>
@@ -91,37 +56,14 @@
     <button id="torchBtn" disabled>🔦 Torche</button>
     <label class="fileBtn">Photo<input id="photoInput" type="file" accept="image/*" capture="environment" hidden></label>
   </div>
+  <label class="refToggle"><input id="countRef" type="checkbox"> Compter aussi la 1 € témoin dans la somme (si elle fait partie du rendu)</label>
   <p id="camInfo" class="hint"></p>
-  <p class="hint">Vision locale + calibration de tes pièces (ci-dessous). <b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
+  <p class="hint"><b>Touche un cercle pour corriger sa valeur.</b> Vérifie toujours avant de donner l'argent.</p>
   <details>
     <summary>Réglages détection</summary>
-    <label>Sensibilité <input id="sensitivity" type="range" min="20" max="90" value="55"></label>
-    <label>Taille min. pièce (plancher auto : 7,2 % du cadre) <input id="minSize" type="range" min="10" max="140" value="30"></label>
-    <label>Distance caméra
-      <select id="distance"><option value="0.8">Proche</option><option value="1" selected>Normale ~25 cm</option><option value="1.25">Loin</option></select>
-    </label>
-    <label><input id="autoScan" type="checkbox"> Compter en continu (toutes les ~1 s)</label>
-    <label><input id="showMask" type="checkbox"> Voir le masque de détection (debug rouge)</label>
-    <label><input id="useModel" type="checkbox"> 🤖 Mode modèle entraîné pièces euros (expérimental, télécharge ~3 Mo la 1re fois, ensuite local)</label>
-    <p id="modelInfo" class="hint">Mode modèle : décoché = vision classique + calibration (secours). Coché = détecteur nano entraîné, correction au toucher toujours là.</p>
+    <label><input id="autoScan" type="checkbox"> Compter en continu (toutes les ~3 s)</label>
     <p id="debugInfo" class="hint">Diagnostic détection : en attente d’un comptage.</p>
   </details>
-</section>
-
-<section class="card" id="calibCard">
-  <div class="row between"><h2>🎯 Calibration de tes pièces</h2><span id="calibProgress" class="badge">0/8</span></div>
-  <p class="hint">Le plus pertinent, pas l'OCR (chiffres en relief, reflets, orientation aléatoire).
-  Pose <b>une seule pièce, nette à 20–25 cm, dans le petit cercle guide</b> au centre de la caméra, même fond et même distance qu'à la caisse, touche sa valeur, puis « Capturer ». <b>Elle n’a pas besoin de remplir le cercle</b> : l’app analyse un zoom numérique du centre. Si rapprocher rend l’image floue, recule jusqu’à retrouver le net. Hors centre ou plusieurs pièces = rejetée, pour ne pas mémoriser le fond.
-  L'app mémorise son empreinte couleur/taille sur <b>ton</b> téléphone. 2 ou 3 captures par pièce (pile/face) = mieux.
-  Sans calibration, l'app devine par famille de couleur + taille.</p>
-  <div id="calibCoins" class="coins"></div>
-  <p id="calibInstruction" class="verdict wait">Choisis une pièce ci-dessus, pose-la seule devant la caméra.</p>
-  <div class="row wrap">
-    <button id="calibCapture" class="primary" disabled>📸 Capturer cette pièce</button>
-    <button id="calibNext" type="button">Pièce suivante →</button>
-    <button id="calibReset" type="button">Effacer la calibration</button>
-  </div>
-  <p id="calibStatus" class="hint"></p>
 </section>
 
 <section class="card result">
@@ -151,8 +93,7 @@
   <button id="datasetBtn">⬇ Télécharger cet exemple</button>
 </section>
 </main>
-<footer>Caisse Pièces <b id="footerVersion">v9.2</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-<script src="detection.js?v=9.2"></script><script src="model.js?v=9.2"></script><script src="app.js?v=9.2"></script>
+<footer>Caisse Pièces <b id="footerVersion">v10</b> · 100 % local : aucune image envoyée sur un serveur. Caméra = HTTPS ou localhost requis.</footer>
+<script src="detection.js?v=10"></script><script src="app.js?v=10"></script>
 </body>
 </html>

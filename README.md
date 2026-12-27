@@ -2,6 +2,36 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v10 — la 1 € sert de règle (27 déc. 2026)
+
+**Utilisation** : poser les pièces du rendu à plat et séparées, avec une **1 €
+témoin** à côté, téléphone bien au-dessus, puis « Compter les pièces ». Plus de
+calibrage, le téléphone peut bouger. Le témoin (cercle bleu) n'est pas compté,
+sauf si la case « Compter aussi la 1 € témoin » est cochée.
+
+**Principe** (`detection.js`, réécrit) : la 1 € se reconnaît à ses deux couleurs,
+son diamètre officiel (23,25 mm, source BCE) donne l'échelle de chaque image, et
+les autres pièces sont mesurées en millimètres. La couleur sépare cuivre, doré et
+bicolore. Le capteur d'inclinaison corrige la perspective à la caméra. Trois
+images au plus sont comparées. Sans 1 € : « ? », jamais de valeur inventée.
+Pièce pas sûre ou trop loin : orange, jamais de verdict vert.
+
+**Mesures** sur les 150 photos réelles `janstaffa/euro-coins-dataset` (Kaggle,
+Apache 2.0), dont 44 avec une 1 € et d'autres pièces :
+
+| 44 photos avec 1 € | v9.2 | v10 |
+|---|---|---|
+| Toutes les pièces justes | 5 | 27 |
+| Pièces bien lues (sur 141) | 66 | 114 |
+| Pièces fausses annoncées sûres | 22 | 1 |
+
+Les réglages ont été choisis sur une partie de ces photos : ce n'est pas une
+mesure totalement indépendante. Pas encore testé sur la caisse réelle.
+**Limites** : pièces qui se chevauchent, photo très penchée, flou, reflets forts.
+
+Le calibrage et le mode modèle (v3 à v9.2, ci-dessous) ne sont plus utilisés ;
+`model.js` et `model/` restent dans le dépôt mais ne sont plus chargés.
+
 ## v9.2 — calibrage net à 20–25 cm (capture Mou 15h52, 22 déc. 2026)
 
 Capture : pièce seule dans le cercle guide, mais cercle trop grand —
