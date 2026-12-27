@@ -154,7 +154,7 @@ function measureColor(data,w,h,e){
   for(let i=0;i<60;i++){const co=Math.cos(i*Math.PI/30),si=Math.sin(i*Math.PI/30),R=ellR(e,co,si);
     const P=t=>{const x=Math.round(e.cx+co*R*t),y=Math.round(e.cy+si*R*t);return x<0||y<0||x>=w||y>=h?-1:(y*w+x)*4;};
     const m=P(.93),n=P(1.07);if(m>=0&&n>=0)es.push(Math.hypot(data[m]-data[n],data[m+1]-data[n+1],data[m+2]-data[n+2]));}
-  e.edge=median(es);e.inn=I;e.rg=(I[0]+O[0])/2;e.gb=(I[1]+O[1])/2;
+  e.edge=median(es);e.inn=I;e.out=O;e.rg=(I[0]+O[0])/2;e.gb=(I[1]+O[1])/2;
   e.bi=O[1]-I[1]; // anneau plus jaune que le centre : 1 € ; l'inverse : 2 €
   return e;}
 /* 2 € sur table claire : l'anneau argenté se voit à peine, seul le centre doré
@@ -202,7 +202,7 @@ function refit(G,data,c,sh,others){
 const SCALES=[.86,.92,.97,1,1.04,1.09,1.15,1.22,1.32,1.42];
 /* ---------- 5. Valeur ---------- */
 const ERR=[-.06,-.045,-.03,-.015,0,.015,.03,.045,.06,.075,.09];
-const PRM={mu:.015,se:.04,sig:.8,t:0,sl:8,oq:8,sure:1.5};
+const PRM={mu:.015,se:.04,sig:.8,t:-.06,sl:6,oq:8,sure:1.5};
 function denomCost(c,mm,d){
   let k=Math.min(12,((mm-d.d)/PRM.sig)**2/2);
   if(d.v===200)k+=Math.max(0,(c.bi+.10)*40);
@@ -221,7 +221,10 @@ function tiltFromOrientation(beta,gamma,angle){
   return z>.5?{nx:x,ny:y,nz:z}:null;}
 function solve(ref,coins,opt){
   const {w,h,tilt}=opt,sc=depthScale(tilt,w,h,opt.focal);let best=null;
-  for(const c of coins)c.hue=c.gb-c.rg-(ref.inn[1]-ref.inn[0])*.5;
+  /* cuivre ou doré : comparé à l'anneau doré de la 1 €, sous la même lumière.
+     Une lampe jaune décale toutes les pièces pareil, l'écart reste (v11 :
+     les 5 c passaient pour des 20 c sous éclairage chaud). */
+  const ring=ref.out[1]-ref.out[0];for(const c of coins)c.hue=c.gb-c.rg-ring;
   /* e = erreur commune de mesure de la 1 € (ombre, tranche visible) : la
      cohérence des autres pièces entre elles permet de la corriger */
   for(const ro of ref.opts)for(const e of ERR){const pen=PRM.oq*(ref.opts[0].sc-ro.sc)+((e-PRM.mu)/PRM.se)**2/2,rs=ro.a/sc(ro.cx,ro.cy)*(1-e);let tot=pen;const pick=[];

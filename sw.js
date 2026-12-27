@@ -3,8 +3,8 @@
    d'une v3 alors que la v5 était en ligne, impossible à voir sans badge.
    Maintenant : réseau d'abord (toujours la dernière version en ligne),
    cache seulement en secours hors ligne. */
-const CACHE='caisse-pieces-v11';
-const ASSETS=['.','index.html','style.css?v=11','app.js?v=11','detection.js?v=11','worker.js','version.json','manifest.webmanifest','icons/icon.svg'];
+const CACHE='caisse-pieces-v11.1';
+const ASSETS=['.','index.html','style.css?v=11.1','app.js?v=11.1','detection.js?v=11.1','worker.js','version.json','manifest.webmanifest','icons/icon.svg'];
 self.addEventListener('install',e=>e.waitUntil(
   caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(

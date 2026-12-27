@@ -5,7 +5,7 @@ const SPEC={200:[silver,gold,.73],100:[gold,silver,.71],50:[gold],20:[gold],10:[
 const D=Object.fromEntries(DENOMS.map(d=>[d.v,d.d])),W=720,H=960,F=.75*H;
 let seed=5;const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;};
 /* coins: [valeur, x mm, y mm] (y vers le bas) ; dist mm ; beta/gamma degrés */
-function shot(coins,{dist=250,beta=0,gamma=0,bg=[215,208,195],light=1}={}){
+function shot(coins,{dist=250,beta=0,gamma=0,bg=[215,208,195],light=1,tint=[1,1,1]}={}){
   const data=new Uint8ClampedArray(W*H*4),n=tiltFromOrientation(beta,gamma,0);
   // repère de la table dans le repère caméra (x droite, y haut, z vers l'objectif)
   const N=[n.nx,n.ny,n.nz],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -16,7 +16,7 @@ function shot(coins,{dist=250,beta=0,gamma=0,bg=[215,208,195],light=1}={}){
       const X=dot(P,U),Y=-dot(P,V);let col=bg,sh=1;
       for(const [v,cx,cy] of coins){const q=Math.hypot(X-cx,Y-cy)/(D[v]/2);if(q>1)continue;
         const s=SPEC[v];col=s[1]&&q<s[2]?s[1]:s[0];sh=.85+.2*(1-q);break;}
-      for(let c=0;c<3;c++)acc[c]+=col[c]*sh*light/2;}
+      for(let c=0;c<3;c++)acc[c]+=col[c]*sh*light*tint[c]/2;}
     const i=(y*W+x)*4,z=(rnd()-.5)*10;for(let c=0;c<3;c++)data[i+c]=acc[c]+z;data[i+3]=255;}
   return data;}
 let fail=0;const check=(name,ok,info='')=>{if(!ok)fail++;console.log(`${ok?'OK  ':'FAIL'} ${name} ${info}`);};
@@ -38,6 +38,10 @@ for(const [name,set] of Object.entries(sets)){const g=read([REF,...set],{dist:42
 {const g=read([REF,[50,-20,0],[20,20,0]],{light:.5,bg:[70,60,50]});check('sombre, fond foncé',g.vals==='50+20',`[${g.vals}]`);}
 for(const bg of [[235,235,235],[215,208,195],[120,85,60],[40,45,50],[60,90,150]]){const g=read([REF,[200,-20,0],[10,20,0]],{bg});
   check(`2 € et 10 c sur fond ${bg}`,g.vals==='200+10',`[${g.vals}]`);}
+/* Lampe jaune ou lumière bleue : 5 c (cuivre) et 20 c (doré) n'ont que 1 mm
+   d'écart, seule la couleur les sépare. */
+for(const [nom,tint] of [['jaune',[1.12,1,.72]],['très jaune',[1.2,1,.55]],['bleue',[.85,1,1.15]]]){
+  const g=read([REF,[5,-20,0],[20,20,0],[5,0,30]],{tint});check(`5 c et 20 c, lumière ${nom}`,g.vals==='20+5+5',`[${g.vals}]`);}
 /* Téléphone penché : le capteur doit corriger, dans les deux sens. */
 const far=[[100,0,-50],[50,-20,45],[20,22,45],[10,0,5]];
 for(const [beta,gamma] of [[20,0],[-20,0],[0,18]]){

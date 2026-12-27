@@ -47,10 +47,10 @@ input[type=checkbox]{width:24px;height:24px;accent-color:#0a8f45;flex:none}
 .pickerCoins{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 /* manuel */
 .man{background:var(--ground);padding:8px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:8px}
-.bills{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.bills{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .bill{position:relative;padding:0;min-height:52px;font-size:clamp(15px,4.6vw,20px);border-radius:6px;box-shadow:inset 0 0 0 2px #0003}
-.b5{background:#cfd6d3}.b10{background:#f3b3a6}.b20{background:#a9cdf0}.b50{background:#f7c98b}.b100{background:#b5dcae}
-.man .bill{min-height:clamp(42px,9.5dvh,84px)}
+.b5{background:#cfd6d3}.b10{background:#f3b3a6}.b20{background:#a9cdf0}.b50{background:#f7c98b}.b100{background:#b5dcae}.b200{background:#f3e08a}.b500{background:#cdb4e6}
+.man .bill{min-height:clamp(42px,7.4dvh,72px)}
 .coins{container-type:size;display:grid;grid-template:auto auto/repeat(4,minmax(0,1fr));justify-items:center;align-content:center;row-gap:min(8cqh,28px)}
 .coin{position:relative;padding:0;min-height:0;aspect-ratio:1;border-radius:50%;font-weight:850;box-shadow:inset 0 0 0 2px #0003}
 .coins .coin{width:min(23.5cqw,44cqh);font-size:min(6.6cqw,13cqh)}
@@ -85,7 +85,8 @@ details p{margin:8px 0;line-height:1.45;font-size:15px;overflow-wrap:anywhere}su
 .amount .ok{background:#0a8f45;color:#fff;box-shadow:none;font-size:18px}.amount .popRow{grid-template-columns:1fr 2fr}
 /* petit téléphone */
 @media(max-height:600px){.app{grid-template-rows:44px minmax(0,1fr) 32px 54px;gap:6px}.tabs button{min-height:44px}.optBtn{min-height:32px}
-  .bill,.man .bill{min-height:42px}.manRow button{min-height:42px}.amount{padding:10px;gap:7px}.amt{min-height:54px}.keys button{min-height:42px}}
+  .bills{grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.bill,.man .bill{min-height:42px;font-size:clamp(12px,3.9vw,16px);letter-spacing:-.03em}
+  .n{min-width:20px;height:18px;padding:0 4px;font-size:11px;line-height:18px;top:-6px}.manRow button{min-height:42px}.amount{padding:10px;gap:7px}.amt{min-height:54px}.keys button{min-height:42px}}
 /* téléphone couché */
 @media(orientation:landscape) and (max-height:520px){
   .app{max-width:none;grid-template:"frame tabs" auto "frame ." minmax(0,1fr) "frame opt" auto "frame bar" auto / minmax(0,1fr) 170px}

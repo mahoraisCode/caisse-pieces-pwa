@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v11';
-const DENOMS=CoinDetect.DENOMS,COIN_ORDER=[200,100,50,20,10,5,2,1],BILLS=[500,1000,2000,5000,10000];
+const APP_VERSION='v11.1';
+const DENOMS=CoinDetect.DENOMS,COIN_ORDER=[200,100,50,20,10,5,2,1],BILLS=[500,1000,2000,5000,10000,20000,50000];
 const CAM_KEY='caisseCameraId',SETTINGS_KEY='caisseSettingsV10';
 const fmt=c=>(c/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const coinName=v=>DENOMS.find(d=>d.v===v).label;
@@ -257,7 +257,7 @@ function tiltDeg(){if(frozen||facing!=='environment'||!orient||Date.now()-orient
 
 /* ---------- Analyse ---------- */
 let worker=null,jobs=new Map(),jobId=0;
-try{worker=new Worker('worker.js?v=11');
+try{worker=new Worker('worker.js?v=11.1');
   worker.onmessage=e=>{const j=jobs.get(e.data.id);if(!j)return;jobs.delete(e.data.id);e.data.error?j.no(new Error(e.data.error)):j.ok(e.data.r);};
   worker.onerror=()=>{worker=null;for(const j of jobs.values())j.no(new Error('worker'));jobs.clear();};}catch(e){worker=null;}
 function detect(canvas,opt){
@@ -362,7 +362,7 @@ $('installBtn').onclick=()=>deferredInstall?.prompt();
 $('appVersion').textContent=APP_VERSION;
 if('serviceWorker' in navigator){
   const hadSW=!!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js?v=11',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
+  navigator.serviceWorker.register('sw.js?v=11.1',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
   navigator.serviceWorker.addEventListener('controllerchange',()=>{ // jamais pendant un client
     if(hadSW&&target==null&&!dlg.open&&!manual.length)location.reload();else if(hadSW)$('updateBtn').hidden=false;});
 }

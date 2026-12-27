@@ -2,6 +2,13 @@
 
 Aide à compter l'argent à rendre à la caisse. Exemple : article 3 €, billet 5 €, à rendre 2 €. Pose 4 × 50 centimes devant la caméra, l'app affiche la somme posée et dit si c'est exact.
 
+## v11.1 — 5 c / 20 c et gros billets (27 déc. 2026)
+
+Les 5 c étaient lues 20 c sous une lampe jaune. La couleur de chaque pièce est
+maintenant comparée à l'anneau doré de la 1 € repère, sous la même lumière.
+Sur photos réelles jaunies par calcul : 5 c lues 20 c, 4 sur 19 avant, 0 après.
+Billets de 200 et 500 € ajoutés.
+
 ## v11 — écran de caisse (27 déc. 2026)
 
 Tout tient sur un écran, sans défilement. Deux modes : **Caméra** et **Manuel**.
